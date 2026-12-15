@@ -33,7 +33,7 @@ export function loadTheme(): 'light' | 'dark' {
   } catch {
     // ignore
   }
-  return 'light';
+  return 'dark';
 }
 
 export function persistTheme(theme: 'light' | 'dark'): void {

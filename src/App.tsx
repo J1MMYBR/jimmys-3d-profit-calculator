@@ -3,12 +3,14 @@ import {
   BarChart3,
   Calculator,
   ClipboardList,
+  Receipt,
   Settings,
 } from 'lucide-react';
 import type {
   ActiveTab,
   AppState,
   CatalogFilament,
+  FinancialEntry,
   PrinterSettings,
   Project,
   ProjectStatus,
@@ -16,7 +18,11 @@ import type {
   ToastItem,
 } from './types';
 import { getDefaultState } from './lib/defaults';
-import { calculateDashboardSummary } from './lib/calculations';
+import {
+  calculateDashboardSummary,
+  formatBRL,
+  getFinancialEntryUnitCost,
+} from './lib/calculations';
 import {
   exportStateAsJSON,
   loadState,
@@ -33,6 +39,7 @@ import {
 } from './components/CalculatorTab';
 import type { SlicerImportState } from './components/SlicerDropzone';
 import { ProjectsTab } from './components/ProjectsTab';
+import { FinanceTab } from './components/FinanceTab';
 import { AnalyticsTab } from './components/AnalyticsTab';
 import { SettingsTab } from './components/SettingsTab';
 import { ConfirmModal } from './components/ConfirmModal';
@@ -127,6 +134,19 @@ export const App: React.FC = () => {
   const dashboardSummary = useMemo(
     () => calculateDashboardSummary(state),
     [state]
+  );
+
+  const inventoryEntries = useMemo(
+    () =>
+      state.financialEntries.filter(
+        (entry) => entry.type === 'payable' && entry.addToInventoryCatalog
+      ),
+    [state.financialEntries]
+  );
+
+  const pendingFinanceCount = useMemo(
+    () => state.financialEntries.filter((entry) => entry.status === 'pending').length,
+    [state.financialEntries]
   );
 
   const editingProject = useMemo(
@@ -355,6 +375,95 @@ export const App: React.FC = () => {
     });
   };
 
+  const handleSaveFinancialEntry = (
+    payload: Omit<FinancialEntry, 'id' | 'createdAt'>,
+    editingEntryId: string | null
+  ) => {
+    if (editingEntryId) {
+      setState((prev) => ({
+        ...prev,
+        financialEntries: prev.financialEntries.map((e) =>
+          e.id === editingEntryId ? { ...e, ...payload } : e
+        ),
+      }));
+      notify(`Lançamento "${payload.description}" atualizado!`, 'success');
+    } else {
+      const created: FinancialEntry = {
+        id: `fin_${Date.now()}`,
+        ...payload,
+        createdAt: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        financialEntries: [created, ...prev.financialEntries],
+      }));
+      notify(
+        payload.type === 'payable'
+          ? `Conta a pagar "${payload.description}" adicionada!`
+          : `Conta a receber "${payload.description}" adicionada!`,
+        'success'
+      );
+    }
+  };
+
+  const handleToggleFinancialStatus = (id: string) => {
+    const entry = state.financialEntries.find((e) => e.id === id);
+    if (!entry) return;
+    const nextStatus = entry.status === 'pending' ? 'settled' : 'pending';
+    setState((prev) => ({
+      ...prev,
+      financialEntries: prev.financialEntries.map((e) =>
+        e.id === id
+          ? {
+              ...e,
+              status: nextStatus,
+              settledAt:
+                nextStatus === 'settled' ? new Date().toISOString().slice(0, 10) : null,
+            }
+          : e
+      ),
+    }));
+    const label =
+      nextStatus === 'settled'
+        ? entry.type === 'payable'
+          ? 'marcada como Paga'
+          : 'marcada como Recebida'
+        : 'reaberta como Pendente';
+    notify(`"${entry.description}" ${label}.`, 'success');
+  };
+
+  const handleRequestDeleteFinancialEntry = (id: string) => {
+    const entry = state.financialEntries.find((e) => e.id === id);
+    if (!entry) return;
+    setConfirmDialog({
+      open: true,
+      title: 'Excluir Lançamento',
+      message: `Tem certeza que deseja excluir "${entry.description}" (${formatBRL(entry.totalAmount)})? Esta ação não pode ser desfeita.`,
+      confirmLabel: 'Excluir',
+      onConfirm: () => {
+        setState((prev) => ({
+          ...prev,
+          financialEntries: prev.financialEntries.filter((e) => e.id !== id),
+        }));
+        setConfirmDialog((d) => ({ ...d, open: false }));
+        notify('Lançamento financeiro excluído.', 'info');
+      },
+    });
+  };
+
+  const handleUseInventoryInCalculator = (entry: FinancialEntry) => {
+    const unitCost = Number(getFinancialEntryUnitCost(entry).toFixed(2));
+    setForm((prev) => ({
+      ...prev,
+      extras: [...prev.extras, { name: entry.description, value: unitCost }],
+    }));
+    setActiveTab('calculator');
+    notify(
+      `"${entry.description}" (${formatBRL(unitCost)}/un) adicionado à Calculadora!`,
+      'success'
+    );
+  };
+
   const handleUpdateSettings = (patch: Partial<PrinterSettings>) => {
     setState((prev) => ({
       ...prev,
@@ -451,6 +560,12 @@ export const App: React.FC = () => {
       badge: state.projects.length,
     },
     {
+      id: 'finance',
+      label: 'Gestão Financeira',
+      icon: <Receipt className="w-4 h-4" />,
+      badge: pendingFinanceCount > 0 ? pendingFinanceCount : undefined,
+    },
+    {
       id: 'analytics',
       label: 'Análises & ROI',
       icon: <BarChart3 className="w-4 h-4" />,
@@ -523,6 +638,7 @@ export const App: React.FC = () => {
             form={form}
             editingProjectName={editingProject?.name ?? null}
             catalogFilaments={state.filaments}
+            inventoryEntries={inventoryEntries}
             settings={state.settings}
             slicerImport={slicerImport}
             onChangeForm={setForm}
@@ -542,6 +658,18 @@ export const App: React.FC = () => {
             onEdit={handleEditProject}
             onDuplicate={handleDuplicateProject}
             onDelete={handleRequestDeleteProject}
+            onNotify={notify}
+          />
+        )}
+
+        {activeTab === 'finance' && (
+          <FinanceTab
+            entries={state.financialEntries}
+            dashboardSummary={dashboardSummary}
+            onSaveEntry={handleSaveFinancialEntry}
+            onToggleStatus={handleToggleFinancialStatus}
+            onDeleteEntry={handleRequestDeleteFinancialEntry}
+            onUseInCalculator={handleUseInventoryInCalculator}
             onNotify={notify}
           />
         )}

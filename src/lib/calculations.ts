@@ -1,6 +1,8 @@
 import type {
   AppState,
   DashboardSummary,
+  FinanceSummary,
+  FinancialEntry,
   PrinterSettings,
   Project,
   ProjectMetrics,
@@ -219,6 +221,88 @@ export function calculateDashboardSummary(state: AppState): DashboardSummary {
     totalPrintHoursSold,
     avgProfitPerHour,
     estimatedHoursToPayback,
+  };
+}
+
+/**
+ * Calcula o custo unitário de uma compra/lançamento financeiro (ex: 10x ESP-32 = R$ 320 -> R$ 32/un).
+ */
+export function getFinancialEntryUnitCost(entry: Pick<FinancialEntry, 'totalAmount' | 'quantity'>): number {
+  const qty = Math.max(1, Number(entry.quantity) || 1);
+  const total = Math.max(0, Number(entry.totalAmount) || 0);
+  return total / qty;
+}
+
+/**
+ * Verifica se um lançamento pendente está vencido em relação à data de referência (YYYY-MM-DD).
+ */
+export function isFinancialEntryOverdue(
+  entry: Pick<FinancialEntry, 'status' | 'dueDate'>,
+  todayISO: string = new Date().toISOString().slice(0, 10)
+): boolean {
+  if (entry.status !== 'pending' || !entry.dueDate) return false;
+  return entry.dueDate < todayISO;
+}
+
+/**
+ * Consolida os indicadores da seção de Gestão Financeira (Contas a Pagar e a Receber).
+ */
+export function calculateFinanceSummary(
+  entries: FinancialEntry[],
+  todayISO: string = new Date().toISOString().slice(0, 10)
+): FinanceSummary {
+  let pendingPayables = 0;
+  let pendingPayablesCount = 0;
+  let overduePayables = 0;
+  let overduePayablesCount = 0;
+  let pendingReceivables = 0;
+  let pendingReceivablesCount = 0;
+  let settledPayables = 0;
+  let settledPayablesCount = 0;
+  let settledReceivables = 0;
+  let settledReceivablesCount = 0;
+
+  for (const entry of entries) {
+    const amount = Math.max(0, Number(entry.totalAmount) || 0);
+    if (entry.type === 'payable') {
+      if (entry.status === 'pending') {
+        pendingPayables += amount;
+        pendingPayablesCount++;
+        if (isFinancialEntryOverdue(entry, todayISO)) {
+          overduePayables += amount;
+          overduePayablesCount++;
+        }
+      } else {
+        settledPayables += amount;
+        settledPayablesCount++;
+      }
+    } else {
+      if (entry.status === 'pending') {
+        pendingReceivables += amount;
+        pendingReceivablesCount++;
+      } else {
+        settledReceivables += amount;
+        settledReceivablesCount++;
+      }
+    }
+  }
+
+  const netGeneralBalance = settledReceivables - settledPayables;
+  const projectedPendingBalance = pendingReceivables - pendingPayables;
+
+  return {
+    pendingPayables,
+    pendingPayablesCount,
+    overduePayables,
+    overduePayablesCount,
+    pendingReceivables,
+    pendingReceivablesCount,
+    settledPayables,
+    settledPayablesCount,
+    settledReceivables,
+    settledReceivablesCount,
+    netGeneralBalance,
+    projectedPendingBalance,
   };
 }
 

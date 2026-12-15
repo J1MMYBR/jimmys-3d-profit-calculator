@@ -1,4 +1,11 @@
-import type { AppState, Project, ProjectCategory, ProjectStatus } from '../types';
+import type {
+  AppState,
+  FinancialCategory,
+  FinancialEntry,
+  Project,
+  ProjectCategory,
+  ProjectStatus,
+} from '../types';
 
 export const PROJECT_STATUSES: ProjectStatus[] = [
   'Ideia',
@@ -12,6 +19,27 @@ export const PROJECT_CATEGORIES: ProjectCategory[] = [
   'Utilidade',
   'Protótipo Hardware + Software',
 ];
+
+export const FINANCIAL_CATEGORIES: FinancialCategory[] = [
+  'Estoque / Hardware',
+  'Filamentos / Insumos',
+  'Equipamento / Parcela',
+  'Ferramentas / Manutenção',
+  'Frete / Embalagem',
+  'Serviço / Venda Avulsa',
+  'Outros',
+];
+
+export const INVENTORY_DEFAULT_CATEGORIES: string[] = [
+  'Estoque / Hardware',
+  'Frete / Embalagem',
+];
+
+function toISODateOffset(daysOffset: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysOffset);
+  return d.toISOString().slice(0, 10);
+}
 
 export const MARKETPLACE_PRESETS = [
   { label: 'Direto / Pix', fee: 0 },
@@ -111,6 +139,64 @@ export function getDefaultState(): AppState {
         createdAt: new Date().toISOString(),
       },
     ],
+    financialEntries: [
+      {
+        id: 'fin_demo_1',
+        type: 'payable',
+        description: 'ESP-32 DevKit (Lote Estoque)',
+        category: 'Estoque / Hardware',
+        quantity: 10,
+        totalAmount: 320.0,
+        dueDate: toISODateOffset(-3),
+        status: 'settled',
+        settledAt: toISODateOffset(-3),
+        notes: 'Compra em lote — custo unitário de R$ 32,00 para uso nos projetos.',
+        addToInventoryCatalog: true,
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: 'fin_demo_2',
+        type: 'payable',
+        description: 'Insertos Térmicos M3 (Pacote 100un)',
+        category: 'Estoque / Hardware',
+        quantity: 100,
+        totalAmount: 45.0,
+        dueDate: toISODateOffset(-1),
+        status: 'settled',
+        settledAt: toISODateOffset(-1),
+        notes: 'R$ 0,45 por inserto M3.',
+        addToInventoryCatalog: true,
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: 'fin_demo_3',
+        type: 'payable',
+        description: 'Parcela 3/12 — Bambu Lab A1 Combo',
+        category: 'Equipamento / Parcela',
+        quantity: 1,
+        totalAmount: 349.9,
+        dueDate: toISODateOffset(7),
+        status: 'pending',
+        settledAt: null,
+        notes: 'Fatura do cartão de crédito.',
+        addToInventoryCatalog: false,
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: 'fin_demo_4',
+        type: 'receivable',
+        description: 'Sinal 50% — Protótipo Case Sensor IoT',
+        category: 'Serviço / Venda Avulsa',
+        quantity: 1,
+        totalAmount: 180.0,
+        dueDate: toISODateOffset(3),
+        status: 'pending',
+        settledAt: null,
+        notes: 'Cliente combinou pagamento via Pix na aprovação da 1ª peça.',
+        addToInventoryCatalog: false,
+        createdAt: new Date().toISOString(),
+      },
+    ],
   };
 }
 
@@ -182,5 +268,22 @@ export function normalizeState(raw: unknown): AppState {
     createdAt: p.createdAt || new Date().toISOString(),
   }));
 
-  return { settings, filaments, projects };
+  const financialEntries: FinancialEntry[] = Array.isArray(candidate.financialEntries)
+    ? candidate.financialEntries.map((entry, idx) => ({
+        id: entry.id || `fin_${idx}_${Date.now()}`,
+        type: entry.type === 'receivable' ? 'receivable' : 'payable',
+        description: entry.description || 'Lançamento financeiro',
+        category: entry.category || 'Outros',
+        quantity: Math.max(1, Number(entry.quantity) || 1),
+        totalAmount: Math.max(0, Number(entry.totalAmount) || 0),
+        dueDate: entry.dueDate || new Date().toISOString().slice(0, 10),
+        status: entry.status === 'settled' ? 'settled' : 'pending',
+        settledAt: entry.settledAt ?? null,
+        notes: entry.notes || '',
+        addToInventoryCatalog: Boolean(entry.addToInventoryCatalog),
+        createdAt: entry.createdAt || new Date().toISOString(),
+      }))
+    : [];
+
+  return { settings, filaments, projects, financialEntries };
 }

@@ -7,7 +7,50 @@ export type ProjectCategory =
   | 'Utilidade'
   | 'Protótipo Hardware + Software';
 
-export type ActiveTab = 'calculator' | 'projects' | 'analytics' | 'settings';
+export type ActiveTab = 'calculator' | 'projects' | 'finance' | 'analytics' | 'settings';
+
+export type FinancialEntryType = 'payable' | 'receivable';
+
+export type FinancialEntryStatus = 'pending' | 'settled';
+
+export type FinancialCategory =
+  | 'Estoque / Hardware'
+  | 'Filamentos / Insumos'
+  | 'Equipamento / Parcela'
+  | 'Ferramentas / Manutenção'
+  | 'Frete / Embalagem'
+  | 'Serviço / Venda Avulsa'
+  | 'Outros';
+
+export interface FinancialEntry {
+  id: string;
+  type: FinancialEntryType;
+  description: string;
+  category: FinancialCategory | string;
+  quantity: number;
+  totalAmount: number;
+  dueDate: string; // YYYY-MM-DD
+  status: FinancialEntryStatus;
+  settledAt?: string | null;
+  notes?: string;
+  addToInventoryCatalog?: boolean;
+  createdAt: string;
+}
+
+export interface FinanceSummary {
+  pendingPayables: number;
+  pendingPayablesCount: number;
+  overduePayables: number;
+  overduePayablesCount: number;
+  pendingReceivables: number;
+  pendingReceivablesCount: number;
+  settledPayables: number;
+  settledPayablesCount: number;
+  settledReceivables: number;
+  settledReceivablesCount: number;
+  netGeneralBalance: number;
+  projectedPendingBalance: number;
+}
 
 export interface PrinterSettings {
   printerName: string;
@@ -79,6 +122,7 @@ export interface AppState {
   settings: PrinterSettings;
   filaments: CatalogFilament[];
   projects: Project[];
+  financialEntries: FinancialEntry[];
 }
 
 export interface ProjectMetrics {

@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   buildWhatsAppQuote,
   calculateDashboardSummary,
+  calculateFinanceSummary,
   calculateProjectMetrics,
   getAmortizationPerHour,
+  getFinancialEntryUnitCost,
   getPrinterTotalValue,
+  isFinancialEntryOverdue,
 } from '../calculations';
 import { getDefaultState } from '../defaults';
+import type { FinancialEntry } from '../../types';
 
 describe('calculations', () => {
   it('computes printer total value for cash vs installments', () => {
@@ -120,5 +124,69 @@ describe('calculations', () => {
     expect(quote).toContain(proj.name);
     expect(quote).toContain('Bambu Lab A1 Combo');
     expect(quote).toContain('Quantidade: 2 unidade(s)');
+  });
+
+  it('computes bulk purchase unit cost and financial payables/receivables summary', () => {
+    const entries: FinancialEntry[] = [
+      {
+        id: 'f1',
+        type: 'payable',
+        description: '10x ESP-32',
+        category: 'Estoque / Hardware',
+        quantity: 10,
+        totalAmount: 320,
+        dueDate: '2026-12-01',
+        status: 'settled',
+        addToInventoryCatalog: true,
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'f2',
+        type: 'payable',
+        description: 'Conta atrasada',
+        category: 'Filamentos / Insumos',
+        quantity: 1,
+        totalAmount: 150,
+        dueDate: '2026-12-10',
+        status: 'pending',
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'f3',
+        type: 'receivable',
+        description: 'Sinal cliente',
+        category: 'Serviço / Venda Avulsa',
+        quantity: 1,
+        totalAmount: 200,
+        dueDate: '2026-12-20',
+        status: 'pending',
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'f4',
+        type: 'receivable',
+        description: 'Serviço recebido',
+        category: 'Serviço / Venda Avulsa',
+        quantity: 1,
+        totalAmount: 100,
+        dueDate: '2026-12-05',
+        status: 'settled',
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+    ];
+
+    expect(getFinancialEntryUnitCost(entries[0])).toBeCloseTo(32, 2);
+    expect(isFinancialEntryOverdue(entries[1], '2026-12-15')).toBe(true);
+    expect(isFinancialEntryOverdue(entries[0], '2026-12-15')).toBe(false);
+
+    const fin = calculateFinanceSummary(entries, '2026-12-15');
+    expect(fin.pendingPayables).toBe(150);
+    expect(fin.overduePayables).toBe(150);
+    expect(fin.overduePayablesCount).toBe(1);
+    expect(fin.pendingReceivables).toBe(200);
+    expect(fin.settledPayables).toBe(320);
+    expect(fin.settledReceivables).toBe(100);
+    expect(fin.netGeneralBalance).toBe(-220);
+    expect(fin.projectedPendingBalance).toBe(50);
   });
 });

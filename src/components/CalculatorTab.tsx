@@ -2,12 +2,14 @@ import React from 'react';
 import {
   Check,
   Copy,
+  PackagePlus,
   Plus,
   RotateCcw,
   Trash2,
 } from 'lucide-react';
 import type {
   CatalogFilament,
+  FinancialEntry,
   PrinterSettings,
   ProjectExtra,
   ProjectFilament,
@@ -25,6 +27,7 @@ import {
   calculateProjectMetrics,
   formatBRL,
   formatDuration,
+  getFinancialEntryUnitCost,
   type ProjectInput,
 } from '../lib/calculations';
 import { SlicerDropzone, type SlicerImportState } from './SlicerDropzone';
@@ -51,6 +54,7 @@ interface CalculatorTabProps {
   form: CalculatorFormState;
   editingProjectName: string | null;
   catalogFilaments: CatalogFilament[];
+  inventoryEntries: FinancialEntry[];
   settings: PrinterSettings;
   slicerImport: SlicerImportState | null;
   onChangeForm: (updater: (prev: CalculatorFormState) => CalculatorFormState) => void;
@@ -65,6 +69,7 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
   form,
   editingProjectName,
   catalogFilaments,
+  inventoryEntries,
   settings,
   slicerImport,
   onChangeForm,
@@ -164,6 +169,18 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
       ...prev,
       extras: [...prev.extras, { name: '', value: 0 }],
     }));
+  };
+
+  const handleAddFromInventory = (entry: FinancialEntry) => {
+    const unitCost = Number(getFinancialEntryUnitCost(entry).toFixed(2));
+    onChangeForm((prev) => ({
+      ...prev,
+      extras: [...prev.extras, { name: entry.description, value: unitCost }],
+    }));
+    onNotify(
+      `"${entry.description}" (${formatBRL(unitCost)}/un) adicionado ao projeto!`,
+      'success'
+    );
   };
 
   const handleMarginChange = (val: number) => {
@@ -575,6 +592,34 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
               Adicionar Item
             </button>
           </div>
+
+          {inventoryEntries.length > 0 && (
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-cyan-700 dark:text-cyan-400">
+                <PackagePlus className="w-3.5 h-3.5" />
+                <span>Puxar do Estoque / Compras (custo unitário)</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {inventoryEntries.map((item) => {
+                  const unitPrice = getFinancialEntryUnitCost(item);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleAddFromInventory(item)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-cyan-500 dark:hover:border-cyan-500 text-slate-700 dark:text-slate-200 transition cursor-pointer tabular-nums"
+                    >
+                      <Plus className="w-3 h-3 text-cyan-500" />
+                      <span className="truncate max-w-[180px]">{item.description}</span>
+                      <span className="text-cyan-600 dark:text-cyan-400 font-bold">
+                        {formatBRL(unitPrice)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {form.extras.length > 0 && (
             <div className="space-y-2.5">
