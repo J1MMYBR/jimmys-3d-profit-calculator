@@ -1,0 +1,124 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildWhatsAppQuote,
+  calculateDashboardSummary,
+  calculateProjectMetrics,
+  getAmortizationPerHour,
+  getPrinterTotalValue,
+} from '../calculations';
+import { getDefaultState } from '../defaults';
+
+describe('calculations', () => {
+  it('computes printer total value for cash vs installments', () => {
+    const state = getDefaultState();
+    // Default is 12x R$ 349.90 = 4198.80
+    expect(getPrinterTotalValue(state.settings)).toBeCloseTo(4198.8, 2);
+
+    const cashSettings = { ...state.settings, paymentType: 'cash' as const, cashPrice: 3800 };
+    expect(getPrinterTotalValue(cashSettings)).toBe(3800);
+    expect(getAmortizationPerHour(cashSettings)).toBeCloseTo(3800 / 3000, 4);
+  });
+
+  it('computes project costs, margin, and profit accurately with 0% marketplace fee', () => {
+    const state = getDefaultState();
+    const proj = {
+      name: 'Teste Peça',
+      category: 'Utilidade',
+      qty: 2,
+      status: 'Ideia' as const,
+      notes: '',
+      filaments: [{ filamentId: 'fil_pla', name: 'PLA', pricePerKg: 100, grams: 100 }],
+      purgeGrams: 10,
+      printHours: 2,
+      printMinutes: 0,
+      failureRate: 10,
+      laborMinutes: 30,
+      extras: [{ name: 'Parafusos', value: 5 }],
+      marginPercent: 100,
+      marketplaceFeePercent: 0,
+      finalPriceOverride: null,
+    };
+
+    const settings = {
+      ...state.settings,
+      paymentType: 'cash' as const,
+      cashPrice: 3000,
+      lifespanHours: 3000, // R$ 1.00/h amort
+      maintenancePerHour: 0.5, // R$ 0.50/h maint -> total wear R$ 1.50/h
+      watts: 200, // 0.2 kW
+      energyPrice: 1.0, // R$ 0.20/h
+      laborRate: 40, // 30 min = R$ 20
+    };
+
+    const m = calculateProjectMetrics(proj, settings);
+    // Filament: (100 + 10)g * 100/1000 = R$ 11.00
+    expect(m.filamentCost).toBeCloseTo(11, 4);
+    // Energy: 0.2 * 2 * 1.0 = R$ 0.40
+    expect(m.energyCost).toBeCloseTo(0.4, 4);
+    // Wear: (1.0 + 0.5) * 2 = R$ 3.00
+    expect(m.wearCost).toBeCloseTo(3.0, 4);
+    // Failure: (11 + 0.4 + 3.0) * 10% = 1.44
+    expect(m.failureCost).toBeCloseTo(1.44, 4);
+    // Labor: 0.5h * 40 = 20
+    expect(m.laborCost).toBeCloseTo(20, 4);
+    // Extras: 5
+    expect(m.extrasCost).toBe(5);
+    // Total Cost = 11 + 0.4 + 3 + 1.44 + 20 + 5 = 40.84
+    expect(m.totalCost).toBeCloseTo(40.84, 4);
+    expect(m.unitCost).toBeCloseTo(20.42, 4);
+    // Margin 100% -> suggestedPrice = 81.68
+    expect(m.suggestedPrice).toBeCloseTo(81.68, 4);
+    expect(m.profit).toBeCloseTo(40.84, 4);
+    expect(m.realMargin).toBeCloseTo(100, 2);
+  });
+
+  it('grosses up suggested price to preserve desired margin after marketplace fee', () => {
+    const state = getDefaultState();
+    const proj = {
+      name: 'Venda Shopee',
+      category: 'Utilidade',
+      qty: 1,
+      status: 'Ideia' as const,
+      notes: '',
+      filaments: [{ filamentId: 'fil_pla', name: 'PLA', pricePerKg: 100, grams: 100 }],
+      purgeGrams: 0,
+      printHours: 1,
+      printMinutes: 0,
+      failureRate: 0,
+      laborMinutes: 0,
+      extras: [],
+      marginPercent: 100,
+      marketplaceFeePercent: 20,
+      finalPriceOverride: null,
+    };
+
+    const m = calculateProjectMetrics(proj, state.settings);
+    // After 20% fee, profit should still equal 100% of totalCost
+    expect(m.marketplaceFeeCost).toBeCloseTo(m.salePrice * 0.2, 4);
+    expect(m.profit).toBeCloseTo(m.totalCost, 4);
+    expect(m.realMargin).toBeCloseTo(100, 2);
+  });
+
+  it('applies dashboard status rules correctly (Ideia/A Fazer ignored, Em Andamento cost only, Vendido all)', () => {
+    const state = getDefaultState();
+    const summary = calculateDashboardSummary(state);
+
+    // Default state has: 1 Em Andamento, 1 Vendido, 1 Ideia
+    expect(summary.realizedCount).toBe(2);
+    expect(summary.soldCount).toBe(1);
+    expect(summary.inProgressCount).toBe(1);
+    expect(summary.revenue).toBeCloseTo(129.8, 2);
+    expect(summary.paybackPercent).toBeGreaterThan(0);
+    expect(summary.paybackPercent).toBeLessThan(100);
+  });
+
+  it('builds a clean WhatsApp quote string', () => {
+    const state = getDefaultState();
+    const proj = state.projects[1];
+    const m = calculateProjectMetrics(proj, state.settings);
+    const quote = buildWhatsAppQuote(proj, m, state.settings.printerName);
+    expect(quote).toContain(proj.name);
+    expect(quote).toContain('Bambu Lab A1 Combo');
+    expect(quote).toContain('Quantidade: 2 unidade(s)');
+  });
+});

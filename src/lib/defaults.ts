@@ -1,0 +1,186 @@
+import type { AppState, Project, ProjectCategory, ProjectStatus } from '../types';
+
+export const PROJECT_STATUSES: ProjectStatus[] = [
+  'Ideia',
+  'A Fazer',
+  'Em Andamento',
+  'Vendido',
+];
+
+export const PROJECT_CATEGORIES: ProjectCategory[] = [
+  'Impressão Pura / Decoração',
+  'Utilidade',
+  'Protótipo Hardware + Software',
+];
+
+export const MARKETPLACE_PRESETS = [
+  { label: 'Direto / Pix', fee: 0 },
+  { label: 'Cartão', fee: 4.5 },
+  { label: 'Mercado Livre', fee: 16 },
+  { label: 'Shopee', fee: 20 },
+];
+
+export const MARGIN_PRESETS = [50, 100, 150, 200];
+
+export function getDefaultState(): AppState {
+  return {
+    settings: {
+      printerName: 'Bambu Lab A1 Combo',
+      paymentType: 'installments',
+      cashPrice: 3800,
+      installmentsCount: 12,
+      installmentValue: 349.9,
+      installmentsPaid: 2,
+      lifespanHours: 3000,
+      watts: 150,
+      energyPrice: 0.95,
+      defaultFailureRate: 10,
+      laborRate: 30.0,
+      maintenancePerHour: 0.5,
+      defaultMarketplaceFee: 0,
+    },
+    filaments: [
+      { id: 'fil_pla', name: 'PLA', type: 'PLA', color: '#6366f1', pricePerKg: 110 },
+      { id: 'fil_petg', name: 'PETG', type: 'PETG', color: '#0ea5e9', pricePerKg: 120 },
+      { id: 'fil_abs', name: 'ABS', type: 'ABS', color: '#f59e0b', pricePerKg: 115 },
+      { id: 'fil_asa', name: 'ASA', type: 'ASA', color: '#ef4444', pricePerKg: 160 },
+      { id: 'fil_tpu', name: 'TPU', type: 'TPU', color: '#10b981', pricePerKg: 150 },
+    ],
+    projects: [
+      {
+        id: 'proj_demo_1',
+        name: 'Case ESP32-S3 com Insertos M3',
+        category: 'Protótipo Hardware + Software',
+        qty: 1,
+        status: 'Em Andamento',
+        notes: 'PETG Preto, 3 paredes, 4x insertos térmicos M3 e abertura USB-C.',
+        filaments: [{ filamentId: 'fil_petg', name: 'PETG', pricePerKg: 120, grams: 68, color: '#0ea5e9' }],
+        purgeGrams: 5,
+        printHours: 3,
+        printMinutes: 15,
+        failureRate: 10,
+        laborMinutes: 45,
+        extras: [
+          { name: 'Placa ESP32-S3 DevKit', value: 42.0 },
+          { name: '4x Insertos M3 + Parafusos', value: 6.5 },
+        ],
+        marginPercent: 80,
+        marketplaceFeePercent: 0,
+        finalPriceOverride: 159.9,
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: 'proj_demo_2',
+        name: 'Suporte de Headset Minimalista',
+        category: 'Utilidade',
+        qty: 2,
+        status: 'Vendido',
+        notes: 'Lote com 2 unidades em PLA Fosco na mesma mesa para otimizar tempo.',
+        filaments: [{ filamentId: 'fil_pla', name: 'PLA', pricePerKg: 110, grams: 240, color: '#6366f1' }],
+        purgeGrams: 10,
+        printHours: 5,
+        printMinutes: 40,
+        failureRate: 10,
+        laborMinutes: 15,
+        extras: [{ name: 'Embalagem + Pés de Silicone', value: 8.0 }],
+        marginPercent: 120,
+        marketplaceFeePercent: 0,
+        finalPriceOverride: 129.8,
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: 'proj_demo_3',
+        name: 'Luminária Geométrica com Fita LED',
+        category: 'Impressão Pura / Decoração',
+        qty: 1,
+        status: 'Ideia',
+        notes: 'Usar PLA Branco na cúpula (parede fina difusora) e base em PLA Preto.',
+        filaments: [
+          { filamentId: 'fil_pla', name: 'PLA', pricePerKg: 110, grams: 180, color: '#e2e8f0' },
+          { filamentId: 'fil_pla', name: 'PLA', pricePerKg: 110, grams: 60, color: '#1e293b' },
+        ],
+        purgeGrams: 18,
+        printHours: 7,
+        printMinutes: 0,
+        failureRate: 10,
+        laborMinutes: 30,
+        extras: [{ name: 'Fita LED 5V USB + Interruptor', value: 18.0 }],
+        marginPercent: 100,
+        marketplaceFeePercent: 0,
+        finalPriceOverride: null,
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  };
+}
+
+/**
+ * Normaliza um estado carregado (de localStorage ou JSON importado),
+ * mantendo 100% de compatibilidade com a versão v1 HTML.
+ */
+export function normalizeState(raw: unknown): AppState {
+  const defaults = getDefaultState();
+  if (!raw || typeof raw !== 'object') return defaults;
+
+  const candidate = raw as Partial<AppState>;
+  if (!candidate.settings || !Array.isArray(candidate.filaments) || !Array.isArray(candidate.projects)) {
+    return defaults;
+  }
+
+  const settings = {
+    ...defaults.settings,
+    ...candidate.settings,
+    defaultMarketplaceFee: Number(candidate.settings.defaultMarketplaceFee ?? 0) || 0,
+    maintenancePerHour: Number(candidate.settings.maintenancePerHour ?? 0.5),
+  };
+
+  const filaments =
+    candidate.filaments.length > 0
+      ? candidate.filaments.map((f, idx) => ({
+          id: f.id || `fil_${idx}_${Date.now()}`,
+          name: f.name || 'Filamento',
+          type: f.type || f.name?.split(/\s+/)[0] || 'PLA',
+          color: f.color || defaults.filaments[idx % defaults.filaments.length]?.color || '#6366f1',
+          pricePerKg: Math.max(0, Number(f.pricePerKg) || 0),
+        }))
+      : defaults.filaments;
+
+  const projects: Project[] = candidate.projects.map((p, idx) => ({
+    id: p.id || `proj_${idx}_${Date.now()}`,
+    name: p.name || 'Projeto sem nome',
+    category: p.category || 'Utilidade',
+    qty: Math.max(1, Number(p.qty) || 1),
+    status: PROJECT_STATUSES.includes(p.status as ProjectStatus) ? (p.status as ProjectStatus) : 'Ideia',
+    notes: p.notes || '',
+    filaments: Array.isArray(p.filaments) && p.filaments.length > 0
+      ? p.filaments.map((pf) => ({
+          filamentId: pf.filamentId || filaments[0].id,
+          name: pf.name || 'PLA',
+          pricePerKg: Math.max(0, Number(pf.pricePerKg) || 0),
+          grams: Math.max(0, Number(pf.grams) || 0),
+          color: pf.color,
+        }))
+      : [{ filamentId: filaments[0].id, name: filaments[0].name, pricePerKg: filaments[0].pricePerKg, grams: 50 }],
+    purgeGrams: Math.max(0, Number(p.purgeGrams) || 0),
+    printHours: Math.max(0, Number(p.printHours) || 0),
+    printMinutes: Math.max(0, Number(p.printMinutes) || 0),
+    failureRate: Math.max(0, Number(p.failureRate ?? settings.defaultFailureRate) || 0),
+    laborMinutes: Math.max(0, Number(p.laborMinutes) || 0),
+    extras: Array.isArray(p.extras)
+      ? p.extras.map((e) => ({
+          name: e.name || '',
+          value: Math.max(0, Number(e.value) || 0),
+        }))
+      : [],
+    marginPercent: Math.max(0, Number(p.marginPercent ?? 100) || 0),
+    marketplaceFeePercent: Math.max(0, Math.min(90, Number(p.marketplaceFeePercent ?? 0) || 0)),
+    finalPriceOverride:
+      p.finalPriceOverride !== null && p.finalPriceOverride !== undefined && Number(p.finalPriceOverride) > 0
+        ? Number(p.finalPriceOverride)
+        : null,
+    slicerMeta: p.slicerMeta || null,
+    createdAt: p.createdAt || new Date().toISOString(),
+  }));
+
+  return { settings, filaments, projects };
+}

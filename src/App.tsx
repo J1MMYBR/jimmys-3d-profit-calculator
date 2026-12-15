@@ -1,0 +1,580 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  BarChart3,
+  Calculator,
+  ClipboardList,
+  Settings,
+} from 'lucide-react';
+import type {
+  ActiveTab,
+  AppState,
+  CatalogFilament,
+  PrinterSettings,
+  Project,
+  ProjectStatus,
+  SlicerParseResult,
+  ToastItem,
+} from './types';
+import { getDefaultState } from './lib/defaults';
+import { calculateDashboardSummary } from './lib/calculations';
+import {
+  exportStateAsJSON,
+  loadState,
+  loadTheme,
+  parseImportedJSON,
+  persistState,
+  persistTheme,
+} from './lib/storage';
+import { Header } from './components/Header';
+import { Dashboard } from './components/Dashboard';
+import {
+  CalculatorTab,
+  type CalculatorFormState,
+} from './components/CalculatorTab';
+import type { SlicerImportState } from './components/SlicerDropzone';
+import { ProjectsTab } from './components/ProjectsTab';
+import { AnalyticsTab } from './components/AnalyticsTab';
+import { SettingsTab } from './components/SettingsTab';
+import { ConfirmModal } from './components/ConfirmModal';
+import { ToastContainer } from './components/ToastContainer';
+
+function createInitialForm(state: AppState): CalculatorFormState {
+  const defaultFil = state.filaments[0] || {
+    id: 'custom',
+    name: 'PLA',
+    pricePerKg: 110,
+    color: '#6366f1',
+  };
+  return {
+    name: '',
+    category: 'Impressão Pura / Decoração',
+    qty: 1,
+    status: 'Ideia',
+    notes: '',
+    filaments: [
+      {
+        filamentId: defaultFil.id,
+        name: defaultFil.name,
+        pricePerKg: defaultFil.pricePerKg,
+        grams: 50,
+        color: defaultFil.color,
+      },
+    ],
+    purgeGrams: 0,
+    printHours: 2,
+    printMinutes: 30,
+    failureRate: state.settings.defaultFailureRate ?? 10,
+    laborMinutes: 20,
+    extras: [],
+    marginPercent: 100,
+    marketplaceFeePercent: state.settings.defaultMarketplaceFee ?? 0,
+    finalPriceOverride: '',
+  };
+}
+
+interface ConfirmDialogState {
+  open: boolean;
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  onConfirm: () => void;
+}
+
+export const App: React.FC = () => {
+  const [state, setState] = useState<AppState>(() => loadState());
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => loadTheme());
+  const [activeTab, setActiveTab] = useState<ActiveTab>('calculator');
+  const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
+  const [form, setForm] = useState<CalculatorFormState>(() =>
+    createInitialForm(loadState())
+  );
+  const [slicerImport, setSlicerImport] = useState<SlicerImportState | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState>({
+    open: false,
+    title: '',
+    message: '',
+    onConfirm: () => {},
+  });
+
+  const notify = useCallback(
+    (message: string, type: 'success' | 'error' | 'info' = 'info') => {
+      const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [...prev, { id, message, type }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 3200);
+    },
+    []
+  );
+
+  // Aplicar tema na tag <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') root.classList.add('dark');
+    else root.classList.remove('dark');
+    persistTheme(theme);
+  }, [theme]);
+
+  // Persistir estado no localStorage
+  useEffect(() => {
+    const ok = persistState(state);
+    if (!ok) {
+      notify('Erro ao salvar dados no navegador.', 'error');
+    }
+  }, [state, notify]);
+
+  const dashboardSummary = useMemo(
+    () => calculateDashboardSummary(state),
+    [state]
+  );
+
+  const editingProject = useMemo(
+    () =>
+      editingProjectId
+        ? state.projects.find((p) => p.id === editingProjectId) || null
+        : null,
+    [editingProjectId, state.projects]
+  );
+
+  const handleResetForm = useCallback(() => {
+    setEditingProjectId(null);
+    setSlicerImport(null);
+    setForm(createInitialForm(state));
+  }, [state]);
+
+  const matchCatalogFilament = useCallback(
+    (typeStr: string): CatalogFilament | undefined => {
+      const norm = (typeStr || 'PLA').toUpperCase();
+      return (
+        state.filaments.find(
+          (f) =>
+            (f.type && f.type.toUpperCase() === norm) ||
+            f.name.toUpperCase().includes(norm)
+        ) || state.filaments[0]
+      );
+    },
+    [state.filaments]
+  );
+
+  const handleSlicerImported = useCallback(
+    (fileName: string, result: SlicerParseResult) => {
+      setSlicerImport({ fileName, result });
+      const totalMinutes = Math.round(result.totalSeconds / 60);
+      const hours = Math.floor(totalMinutes / 60);
+      const minutes = totalMinutes % 60;
+
+      const mappedFilaments =
+        result.filaments.length > 0
+          ? result.filaments.map((f) => {
+              const matched = matchCatalogFilament(f.type);
+              return {
+                filamentId: matched ? matched.id : 'custom',
+                name: matched ? matched.name : f.type || 'PLA',
+                pricePerKg: matched ? matched.pricePerKg : 110,
+                grams: f.grams,
+                color: f.color || matched?.color || '#6366f1',
+              };
+            })
+          : [
+              {
+                filamentId: state.filaments[0]?.id || 'custom',
+                name: state.filaments[0]?.name || 'PLA',
+                pricePerKg: state.filaments[0]?.pricePerKg || 110,
+                grams: result.totalGrams,
+                color: state.filaments[0]?.color || '#6366f1',
+              },
+            ];
+
+      setForm((prev) => {
+        const cleanName = fileName
+          .replace(/\.gcode\.3mf$/i, '')
+          .replace(/\.(gcode|3mf|stl)$/i, '')
+          .replace(/[_-]+/g, ' ')
+          .trim();
+
+        return {
+          ...prev,
+          name: prev.name.trim() ? prev.name : cleanName,
+          printHours: hours,
+          printMinutes: minutes,
+          filaments: mappedFilaments,
+          purgeGrams: result.purgeGrams || 0,
+        };
+      });
+    },
+    [matchCatalogFilament, state.filaments]
+  );
+
+  const handleSaveProject = () => {
+    const trimmedName = form.name.trim();
+    if (!trimmedName) {
+      notify('Informe o nome do projeto antes de salvar.', 'error');
+      document.getElementById('calc-name')?.focus();
+      return;
+    }
+
+    const projectPayload = {
+      name: trimmedName,
+      category: form.category,
+      qty: Math.max(1, Number(form.qty) || 1),
+      status: form.status,
+      notes: form.notes.trim(),
+      filaments: form.filaments,
+      purgeGrams: Math.max(0, Number(form.purgeGrams) || 0),
+      printHours: Math.max(0, Number(form.printHours) || 0),
+      printMinutes: Math.max(0, Number(form.printMinutes) || 0),
+      failureRate: Math.max(0, Number(form.failureRate) || 0),
+      laborMinutes: Math.max(0, Number(form.laborMinutes) || 0),
+      extras: form.extras.filter((e) => e.name.trim() !== '' || e.value > 0),
+      marginPercent: Math.max(0, Number(form.marginPercent) || 0),
+      marketplaceFeePercent: Math.max(
+        0,
+        Math.min(90, Number(form.marketplaceFeePercent) || 0)
+      ),
+      finalPriceOverride:
+        form.finalPriceOverride !== '' && Number(form.finalPriceOverride) > 0
+          ? Number(form.finalPriceOverride)
+          : null,
+      slicerMeta: slicerImport
+        ? {
+            fileName: slicerImport.fileName,
+            slicer: slicerImport.result.slicer,
+            printer: slicerImport.result.printer,
+            isEstimate: slicerImport.result.isEstimate,
+            volumeCm3: slicerImport.result.volumeCm3,
+          }
+        : null,
+    };
+
+    if (editingProjectId) {
+      setState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) =>
+          p.id === editingProjectId ? { ...p, ...projectPayload } : p
+        ),
+      }));
+      notify(`Projeto "${trimmedName}" atualizado!`, 'success');
+    } else {
+      const newProj: Project = {
+        id: `proj_${Date.now()}`,
+        ...projectPayload,
+        createdAt: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        projects: [newProj, ...prev.projects],
+      }));
+      notify(`Projeto "${trimmedName}" salvo como ${projectPayload.status}!`, 'success');
+    }
+
+    setEditingProjectId(null);
+    setSlicerImport(null);
+    setForm(createInitialForm(state));
+  };
+
+  const handleEditProject = (id: string) => {
+    const proj = state.projects.find((p) => p.id === id);
+    if (!proj) return;
+    setEditingProjectId(id);
+    setSlicerImport(null);
+    setForm({
+      name: proj.name,
+      category: proj.category,
+      qty: proj.qty,
+      status: proj.status,
+      notes: proj.notes || '',
+      filaments:
+        proj.filaments.length > 0
+          ? proj.filaments.map((f) => ({ ...f }))
+          : createInitialForm(state).filaments,
+      purgeGrams: proj.purgeGrams || 0,
+      printHours: proj.printHours || 0,
+      printMinutes: proj.printMinutes || 0,
+      failureRate: proj.failureRate ?? state.settings.defaultFailureRate,
+      laborMinutes: proj.laborMinutes || 0,
+      extras: proj.extras ? proj.extras.map((e) => ({ ...e })) : [],
+      marginPercent: proj.marginPercent ?? 100,
+      marketplaceFeePercent: proj.marketplaceFeePercent ?? 0,
+      finalPriceOverride:
+        proj.finalPriceOverride !== null && proj.finalPriceOverride !== undefined
+          ? String(proj.finalPriceOverride)
+          : '',
+    });
+    setActiveTab('calculator');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleChangeProjectStatus = (id: string, status: ProjectStatus) => {
+    const proj = state.projects.find((p) => p.id === id);
+    if (!proj) return;
+    setState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === id ? { ...p, status } : p)),
+    }));
+    notify(`Status de "${proj.name}" alterado para ${status}.`, 'success');
+  };
+
+  const handleDuplicateProject = (id: string) => {
+    const proj = state.projects.find((p) => p.id === id);
+    if (!proj) return;
+    const clone: Project = {
+      ...JSON.parse(JSON.stringify(proj)),
+      id: `proj_${Date.now()}`,
+      name: `${proj.name} (Cópia)`,
+      status: 'Ideia',
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      projects: [clone, ...prev.projects],
+    }));
+    notify('Projeto duplicado como "Ideia".', 'info');
+  };
+
+  const handleRequestDeleteProject = (id: string) => {
+    const proj = state.projects.find((p) => p.id === id);
+    if (!proj) return;
+    setConfirmDialog({
+      open: true,
+      title: 'Excluir Projeto',
+      message: `Tem certeza que deseja excluir "${proj.name}"? Esta ação não pode ser desfeita.`,
+      confirmLabel: 'Excluir',
+      onConfirm: () => {
+        setState((prev) => ({
+          ...prev,
+          projects: prev.projects.filter((p) => p.id !== id),
+        }));
+        if (editingProjectId === id) {
+          setEditingProjectId(null);
+          setForm(createInitialForm(state));
+        }
+        setConfirmDialog((d) => ({ ...d, open: false }));
+        notify('Projeto excluído.', 'info');
+      },
+    });
+  };
+
+  const handleUpdateSettings = (patch: Partial<PrinterSettings>) => {
+    setState((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, ...patch },
+    }));
+  };
+
+  const handleAddFilament = (name: string, pricePerKg: number, color: string) => {
+    const newFil: CatalogFilament = {
+      id: `fil_${Date.now()}`,
+      name,
+      type: name.split(/\s+/)[0]?.toUpperCase() || 'PLA',
+      color,
+      pricePerKg,
+    };
+    setState((prev) => ({
+      ...prev,
+      filaments: [...prev.filaments, newFil],
+    }));
+    notify(`Filamento "${name}" adicionado ao catálogo.`, 'success');
+  };
+
+  const handleUpdateFilament = (id: string, patch: Partial<CatalogFilament>) => {
+    setState((prev) => ({
+      ...prev,
+      filaments: prev.filaments.map((f) => (f.id === id ? { ...f, ...patch } : f)),
+    }));
+  };
+
+  const handleRemoveFilament = (id: string) => {
+    if (state.filaments.length <= 1) {
+      notify('Mantenha pelo menos um filamento no catálogo.', 'info');
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      filaments: prev.filaments.filter((f) => f.id !== id),
+    }));
+    notify('Material removido do catálogo.', 'info');
+  };
+
+  const handleExportJSON = () => {
+    exportStateAsJSON(state);
+    notify('Backup JSON exportado!', 'success');
+  };
+
+  const handleImportJSON = async (file: File) => {
+    try {
+      const imported = await parseImportedJSON(file);
+      setState(imported);
+      setEditingProjectId(null);
+      setSlicerImport(null);
+      setForm(createInitialForm(imported));
+      notify('Dados importados com sucesso!', 'success');
+    } catch {
+      notify('Arquivo JSON inválido ou incompatível.', 'error');
+    }
+  };
+
+  const handleRequestReset = () => {
+    setConfirmDialog({
+      open: true,
+      title: 'Restaurar Dados de Exemplo',
+      message:
+        'Isso substituirá suas configurações e projetos atuais pelos dados iniciais de exemplo. Exporte um backup JSON antes se não quiser perder nada.',
+      confirmLabel: 'Restaurar',
+      onConfirm: () => {
+        const defaults = getDefaultState();
+        setState(defaults);
+        setEditingProjectId(null);
+        setSlicerImport(null);
+        setForm(createInitialForm(defaults));
+        setConfirmDialog((d) => ({ ...d, open: false }));
+        notify('Dados de exemplo restaurados.', 'info');
+      },
+    });
+  };
+
+  const tabs: Array<{
+    id: ActiveTab;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }> = [
+    {
+      id: 'calculator',
+      label: 'Calculadora / Simulador',
+      icon: <Calculator className="w-4 h-4" />,
+    },
+    {
+      id: 'projects',
+      label: 'Meus Projetos',
+      icon: <ClipboardList className="w-4 h-4" />,
+      badge: state.projects.length,
+    },
+    {
+      id: 'analytics',
+      label: 'Análises & ROI',
+      icon: <BarChart3 className="w-4 h-4" />,
+    },
+    {
+      id: 'settings',
+      label: 'Configurações & Filamentos',
+      icon: <Settings className="w-4 h-4" />,
+    },
+  ];
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      <Header
+        printerName={state.settings.printerName}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onExportJSON={handleExportJSON}
+        onImportJSON={(file) => void handleImportJSON(file)}
+        onRequestReset={handleRequestReset}
+      />
+
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+        <Dashboard summary={dashboardSummary} settings={state.settings} />
+
+        {/* Navegação por Abas */}
+        <nav
+          className="flex flex-wrap gap-2.5 border-b border-slate-200 dark:border-slate-800 pb-3"
+          role="tablist"
+          aria-label="Seções do aplicativo"
+        >
+          {tabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                id={`tab-btn-${tab.id}`}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                aria-controls={`panel-${tab.id}`}
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold border transition cursor-pointer ${
+                  active
+                    ? 'bg-indigo-600 border-indigo-600 dark:border-indigo-500 text-white shadow-md shadow-indigo-500/25 hover:bg-indigo-700'
+                    : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:border-slate-400 dark:hover:border-slate-600'
+                }`}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+                {tab.badge !== undefined && (
+                  <span
+                    className={`px-2 py-0.5 text-xs rounded-full tabular-nums ${
+                      active
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {tab.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Conteúdo da Aba Ativa */}
+        {activeTab === 'calculator' && (
+          <CalculatorTab
+            form={form}
+            editingProjectName={editingProject?.name ?? null}
+            catalogFilaments={state.filaments}
+            settings={state.settings}
+            slicerImport={slicerImport}
+            onChangeForm={setForm}
+            onSlicerImported={handleSlicerImported}
+            onClearSlicer={() => setSlicerImport(null)}
+            onSaveProject={handleSaveProject}
+            onResetForm={handleResetForm}
+            onNotify={notify}
+          />
+        )}
+
+        {activeTab === 'projects' && (
+          <ProjectsTab
+            projects={state.projects}
+            settings={state.settings}
+            onChangeStatus={handleChangeProjectStatus}
+            onEdit={handleEditProject}
+            onDuplicate={handleDuplicateProject}
+            onDelete={handleRequestDeleteProject}
+            onNotify={notify}
+          />
+        )}
+
+        {activeTab === 'analytics' && (
+          <AnalyticsTab projects={state.projects} settings={state.settings} />
+        )}
+
+        {activeTab === 'settings' && (
+          <SettingsTab
+            settings={state.settings}
+            filaments={state.filaments}
+            onUpdateSettings={handleUpdateSettings}
+            onAddFilament={handleAddFilament}
+            onUpdateFilament={handleUpdateFilament}
+            onRemoveFilament={handleRemoveFilament}
+            onNotify={notify}
+          />
+        )}
+      </main>
+
+      <ConfirmModal
+        open={confirmDialog.open}
+        title={confirmDialog.title}
+        message={confirmDialog.message}
+        confirmLabel={confirmDialog.confirmLabel}
+        onConfirm={confirmDialog.onConfirm}
+        onCancel={() => setConfirmDialog((d) => ({ ...d, open: false }))}
+      />
+
+      <ToastContainer toasts={toasts} />
+    </div>
+  );
+};
+
+export default App;
