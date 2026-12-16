@@ -6,6 +6,7 @@ import type {
   PrinterSettings,
   Project,
   ProjectMetrics,
+  ProjectOrder,
 } from '../types';
 
 export function formatBRL(val: number): string {
@@ -142,12 +143,76 @@ export function calculateProjectMetrics(
   };
 }
 
+export interface ProjectOrderMetrics {
+  cost: number;
+  revenue: number;
+  marketplaceFeeCost: number;
+  profit: number;
+  wearRecovered: number;
+  hours: number;
+}
+
+/**
+ * Calcula custo, receita, lucro/prejuízo e amortização de uma execução/pedido individual do projeto.
+ */
+export function calculateOrderMetrics(order: ProjectOrder): ProjectOrderMetrics {
+  const qty = Math.max(1, Number(order.quantity) || 1);
+  const unitCost = Math.max(0, Number(order.unitCostSnapshot) || 0);
+  const unitWear = Math.max(0, Number(order.unitWearSnapshot) || 0);
+  const unitHours = Math.max(0, Number(order.unitHoursSnapshot) || 0);
+  const extraCost = Math.max(0, Number(order.extraCost) || 0);
+
+  if (order.status === 'Perda / Falha') {
+    const lossFactor = Math.max(1, Math.min(100, Number(order.lossPercent ?? 100))) / 100;
+    const lostCost = unitCost * qty * lossFactor + extraCost;
+    return {
+      cost: lostCost,
+      revenue: 0,
+      marketplaceFeeCost: 0,
+      profit: -lostCost,
+      wearRecovered: 0,
+      hours: unitHours * qty * lossFactor,
+    };
+  }
+
+  const totalCost = unitCost * qty + extraCost;
+
+  if (order.status === 'Em Andamento') {
+    return {
+      cost: totalCost,
+      revenue: 0,
+      marketplaceFeeCost: 0,
+      profit: 0,
+      wearRecovered: 0,
+      hours: unitHours * qty,
+    };
+  }
+
+  // 'Vendido'
+  const revenue = Math.max(0, Number(order.salePrice) || 0);
+  const feePct = Math.max(0, Math.min(90, Number(order.marketplaceFeePercent) || 0));
+  const marketplaceFeeCost = revenue * (feePct / 100);
+  const profit = revenue - marketplaceFeeCost - totalCost;
+
+  return {
+    cost: totalCost,
+    revenue,
+    marketplaceFeeCost,
+    profit,
+    wearRecovered: unitWear * qty,
+    hours: unitHours * qty,
+  };
+}
+
 /**
  * Calcula todos os indicadores do Dashboard Financeiro e Payback (ROI).
  * Regras:
- * - 'Ideia' e 'A Fazer': planejamento (não somam nos indicadores financeiros)
- * - 'Em Andamento': soma em Custo Realizado e Capital Empatado
- * - 'Vendido': soma em Custo Realizado, Faturamento, Lucro Líquido e Payback
+ * - Quando o projeto possui execuções/pedidos (`orders[]`), agrega cada execução individualmente
+ *   (suportando múltiplas produções, personalizações, vendas e perdas/falhas ao mesmo tempo).
+ * - Quando o projeto NÃO possui `orders[]` (modo clássico/legado), usa o `status` direto do projeto:
+ *   - 'Ideia' e 'A Fazer': planejamento (não somam)
+ *   - 'Em Andamento': soma em Custo Realizado e Capital Empatado
+ *   - 'Vendido': soma em Custo Realizado, Faturamento, Lucro Líquido e Payback
  */
 export function calculateDashboardSummary(state: AppState): DashboardSummary {
   const { settings, projects } = state;
@@ -156,6 +221,8 @@ export function calculateDashboardSummary(state: AppState): DashboardSummary {
   let realizedCount = 0;
   let inProgressCost = 0;
   let inProgressCount = 0;
+  let lossCost = 0;
+  let lossCount = 0;
   let revenue = 0;
   let soldCount = 0;
   let netProfit = 0;
@@ -165,6 +232,35 @@ export function calculateDashboardSummary(state: AppState): DashboardSummary {
   let totalPrintHoursSold = 0;
 
   for (const p of projects) {
+    if (Array.isArray(p.orders) && p.orders.length > 0) {
+      for (const order of p.orders) {
+        const om = calculateOrderMetrics(order);
+        if (order.status === 'Em Andamento') {
+          realizedCost += om.cost;
+          inProgressCost += om.cost;
+          inProgressCount += order.quantity;
+          realizedCount++;
+        } else if (order.status === 'Vendido') {
+          realizedCost += om.cost;
+          realizedCount++;
+          revenue += om.revenue;
+          netProfit += om.profit;
+          soldCost += om.cost;
+          soldWearRecovered += om.wearRecovered;
+          totalMarketplaceFees += om.marketplaceFeeCost;
+          totalPrintHoursSold += om.hours;
+          soldCount += order.quantity;
+        } else if (order.status === 'Perda / Falha') {
+          realizedCost += om.cost;
+          lossCost += om.cost;
+          lossCount += order.quantity;
+          netProfit -= om.cost;
+          realizedCount++;
+        }
+      }
+      continue;
+    }
+
     const m = calculateProjectMetrics(p, settings);
     if (p.status === 'Em Andamento') {
       realizedCost += m.totalCost;
@@ -205,6 +301,8 @@ export function calculateDashboardSummary(state: AppState): DashboardSummary {
     realizedCount,
     inProgressCost,
     inProgressCount,
+    lossCost,
+    lossCount,
     revenue,
     soldCount,
     netProfit,

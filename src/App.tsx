@@ -13,6 +13,7 @@ import type {
   FinancialEntry,
   PrinterSettings,
   Project,
+  ProjectOrder,
   ProjectStatus,
   SlicerParseResult,
   ToastItem,
@@ -23,11 +24,7 @@ import {
   formatBRL,
   getFinancialEntryUnitCost,
 } from './lib/calculations';
-import {
-  decodeBookmarkletPayload,
-  getSourceSiteLabel,
-  parseDescriptionAndBom,
-} from './lib/bomParser';
+import { compressThumbnailDataUrl } from './lib/imageUtils';
 import {
   exportStateAsJSON,
   loadState,
@@ -63,7 +60,7 @@ function createInitialForm(state: AppState): CalculatorFormState {
     qty: 1,
     status: 'Ideia',
     notes: '',
-    sourceUrl: '',
+    thumbnailDataUrl: undefined,
     filaments: [
       {
         filamentId: defaultFil.id,
@@ -102,9 +99,6 @@ export const App: React.FC = () => {
     createInitialForm(loadState())
   );
   const [slicerImport, setSlicerImport] = useState<SlicerImportState | null>(null);
-  const [importedDescriptionText, setImportedDescriptionText] = useState<string | null>(
-    null
-  );
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState>({
     open: false,
@@ -166,105 +160,9 @@ export const App: React.FC = () => {
     [editingProjectId, state.projects]
   );
 
-  // Capturar dados enviados pelo Bookmarklet via #import=... ou ?import=...
-  useEffect(() => {
-    const payload = decodeBookmarkletPayload(
-      window.location.hash,
-      window.location.search
-    );
-    if (!payload) return;
-
-    const desc = payload.description || '';
-    const parsedDesc = desc
-      ? parseDescriptionAndBom(desc, state.financialEntries)
-      : null;
-
-    const hours =
-      payload.printHours !== undefined
-        ? payload.printHours
-        : parsedDesc?.specs.printHours;
-    const minutes =
-      payload.printMinutes !== undefined
-        ? payload.printMinutes
-        : parsedDesc?.specs.printMinutes;
-
-    const noteParts: string[] = [];
-    if (payload.profileTitle) noteParts.push(`Perfil: ${payload.profileTitle}`);
-    if (parsedDesc?.specsSummary) noteParts.push(parsedDesc.specsSummary);
-    if (desc) noteParts.push(desc.slice(0, 500));
-
-    // Filamentos ou peso total vindos do perfil do MakerWorld
-    const findCatalogFil = (typeStr?: string) => {
-      const norm = (typeStr || 'PLA').toUpperCase();
-      return (
-        state.filaments.find(
-          (f) =>
-            (f.type && f.type.toUpperCase() === norm) ||
-            f.name.toUpperCase().includes(norm)
-        ) || state.filaments[0]
-      );
-    };
-
-    let nextFilaments: CalculatorFormState['filaments'] | null = null;
-    if (payload.filaments && payload.filaments.length > 0) {
-      nextFilaments = payload.filaments.map((f) => {
-        const matched = findCatalogFil(f.type);
-        return {
-          filamentId: matched ? matched.id : 'custom',
-          name: matched ? matched.name : f.type || 'PLA',
-          pricePerKg: matched ? matched.pricePerKg : 110,
-          grams: f.grams,
-          color: f.color || matched?.color || '#6366f1',
-        };
-      });
-    } else if (payload.weightGrams && payload.weightGrams > 0) {
-      const defFil = state.filaments[0];
-      nextFilaments = [
-        {
-          filamentId: defFil ? defFil.id : 'custom',
-          name: defFil ? defFil.name : 'PLA',
-          pricePerKg: defFil ? defFil.pricePerKg : 110,
-          grams: payload.weightGrams,
-          color: defFil?.color || '#6366f1',
-        },
-      ];
-    }
-
-    setForm((prev) => ({
-      ...prev,
-      name: payload.title || parsedDesc?.suggestedTitle || prev.name,
-      sourceUrl: payload.url || prev.sourceUrl,
-      printHours: hours !== undefined ? hours : prev.printHours,
-      printMinutes: minutes !== undefined ? minutes : prev.printMinutes,
-      filaments: nextFilaments || prev.filaments,
-      notes: noteParts.join('\n') || prev.notes,
-    }));
-
-    if (desc) {
-      setImportedDescriptionText(desc);
-    }
-    setActiveTab('calculator');
-
-    // Limpar hash/query para evitar reimportar ao recarregar a página
-    window.history.replaceState(null, '', window.location.pathname);
-
-    const originLabel = payload.url ? getSourceSiteLabel(payload.url) : 'site externo';
-    const extrasInfo: string[] = [];
-    if (payload.weightGrams) extrasInfo.push(`${payload.weightGrams}g`);
-    if (hours !== undefined) extrasInfo.push(`${hours}h ${minutes || 0}m`);
-    if (parsedDesc?.bomItems.length) extrasInfo.push(`${parsedDesc.bomItems.length} peça(s) BOM`);
-    notify(
-      `Modelo importado de ${originLabel}${extrasInfo.length ? ` (${extrasInfo.join(' • ')})` : ''}!`,
-      'success'
-    );
-    // Executa apenas na montagem inicial para ler o payload da URL
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const handleResetForm = useCallback(() => {
     setEditingProjectId(null);
     setSlicerImport(null);
-    setImportedDescriptionText(null);
     setForm(createInitialForm(state));
   }, [state]);
 
@@ -343,8 +241,14 @@ export const App: React.FC = () => {
         };
       });
 
-      if (result.description) {
-        setImportedDescriptionText(result.description);
+      if (result.thumbnailDataUrl) {
+        void compressThumbnailDataUrl(result.thumbnailDataUrl, 220, 0.72).then(
+          (compressed) => {
+            if (compressed) {
+              setForm((prev) => ({ ...prev, thumbnailDataUrl: compressed }));
+            }
+          }
+        );
       }
     },
     [matchCatalogFilament, state.filaments]
@@ -364,7 +268,7 @@ export const App: React.FC = () => {
       qty: Math.max(1, Number(form.qty) || 1),
       status: form.status,
       notes: form.notes.trim(),
-      sourceUrl: form.sourceUrl.trim(),
+      thumbnailDataUrl: form.thumbnailDataUrl,
       filaments: form.filaments,
       purgeGrams: Math.max(0, Number(form.purgeGrams) || 0),
       printHours: Math.max(0, Number(form.printHours) || 0),
@@ -423,7 +327,6 @@ export const App: React.FC = () => {
 
     setEditingProjectId(null);
     setSlicerImport(null);
-    setImportedDescriptionText(null);
     setForm(createInitialForm(state));
   };
 
@@ -432,14 +335,13 @@ export const App: React.FC = () => {
     if (!proj) return;
     setEditingProjectId(id);
     setSlicerImport(null);
-    setImportedDescriptionText(null);
     setForm({
       name: proj.name,
       category: proj.category,
       qty: proj.qty,
       status: proj.status,
       notes: proj.notes || '',
-      sourceUrl: proj.sourceUrl || '',
+      thumbnailDataUrl: proj.thumbnailDataUrl,
       filaments:
         proj.filaments.length > 0
           ? proj.filaments.map((f) => ({ ...f }))
@@ -509,6 +411,66 @@ export const App: React.FC = () => {
         notify('Projeto excluído.', 'info');
       },
     });
+  };
+
+  const handleSaveProjectOrder = (
+    projectId: string,
+    payload: Omit<ProjectOrder, 'id' | 'createdAt'>,
+    convertingOrderId?: string
+  ) => {
+    setState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => {
+        if (p.id !== projectId) return p;
+        const currentOrders = p.orders || [];
+        if (convertingOrderId) {
+          return {
+            ...p,
+            orders: currentOrders.map((o) =>
+              o.id === convertingOrderId ? { ...o, ...payload } : o
+            ),
+          };
+        }
+        const newOrder: ProjectOrder = {
+          id: `ord_${Date.now()}`,
+          ...payload,
+          createdAt: new Date().toISOString(),
+        };
+        return {
+          ...p,
+          orders: [newOrder, ...currentOrders],
+        };
+      }),
+    }));
+    const msg =
+      payload.status === 'Vendido'
+        ? `Venda de ${payload.quantity}x registrada!`
+        : payload.status === 'Perda / Falha'
+          ? `Falha/perda (${payload.lossPercent ?? 100}%) contabilizada!`
+          : `Produção de ${payload.quantity}x iniciada!`;
+    notify(msg, payload.status === 'Perda / Falha' ? 'info' : 'success');
+  };
+
+  const handleDeleteProjectOrder = (projectId: string, orderId: string) => {
+    setState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === projectId
+          ? { ...p, orders: (p.orders || []).filter((o) => o.id !== orderId) }
+          : p
+      ),
+    }));
+    notify('Execução removida do histórico.', 'info');
+  };
+
+  const handleUpdateProjectThumbnail = (projectId: string, thumbnailDataUrl: string) => {
+    setState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === projectId ? { ...p, thumbnailDataUrl } : p
+      ),
+    }));
+    notify('Miniatura do projeto salva!', 'success');
   };
 
   const handleSaveFinancialEntry = (
@@ -777,7 +739,6 @@ export const App: React.FC = () => {
             inventoryEntries={inventoryEntries}
             settings={state.settings}
             slicerImport={slicerImport}
-            importedDescriptionText={importedDescriptionText}
             onChangeForm={setForm}
             onSlicerImported={handleSlicerImported}
             onClearSlicer={() => setSlicerImport(null)}
@@ -795,6 +756,9 @@ export const App: React.FC = () => {
             onEdit={handleEditProject}
             onDuplicate={handleDuplicateProject}
             onDelete={handleRequestDeleteProject}
+            onSaveProjectOrder={handleSaveProjectOrder}
+            onDeleteProjectOrder={handleDeleteProjectOrder}
+            onUpdateProjectThumbnail={handleUpdateProjectThumbnail}
             onNotify={notify}
           />
         )}

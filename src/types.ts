@@ -105,6 +105,33 @@ export interface SlicerMetadata {
   description?: string;
 }
 
+export type ProjectOrderStatus = 'Em Andamento' | 'Vendido' | 'Perda / Falha';
+
+export interface ProjectOrder {
+  id: string;
+  status: ProjectOrderStatus;
+  quantity: number;
+  date: string; // YYYY-MM-DD
+  customer?: string;
+  /** Detalhes de personalização: cor diferente, nome gravado, símbolo, etc. */
+  customization?: string;
+  /** Custo extra desta execução (ex.: troca de cor, modelagem de nome, embalagem especial) */
+  extraCost: number;
+  /** Preço final fechado do pedido (para Em Andamento / Vendido) */
+  salePrice: number;
+  /** Taxa de marketplace/cartão específica desta venda (%) */
+  marketplaceFeePercent: number;
+  /** Percentual perdido na falha (ex.: 100 = perda total, 50 = falhou na metade) */
+  lossPercent?: number;
+  /** Motivo da falha/perda ou observação do pedido */
+  notes?: string;
+  /** Snapshots unitários congelados no momento da produção/venda */
+  unitCostSnapshot: number;
+  unitWearSnapshot: number;
+  unitHoursSnapshot: number;
+  createdAt: string;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -112,7 +139,7 @@ export interface Project {
   qty: number;
   status: ProjectStatus;
   notes: string;
-  sourceUrl?: string;
+  thumbnailDataUrl?: string;
   filaments: ProjectFilament[];
   purgeGrams: number;
   printHours: number;
@@ -124,6 +151,7 @@ export interface Project {
   marketplaceFeePercent: number;
   finalPriceOverride: number | null;
   slicerMeta?: SlicerMetadata | null;
+  orders?: ProjectOrder[];
   createdAt: string;
 }
 
@@ -164,6 +192,8 @@ export interface DashboardSummary {
   realizedCount: number;
   inProgressCost: number;
   inProgressCount: number;
+  lossCost: number;
+  lossCount: number;
   revenue: number;
   soldCount: number;
   netProfit: number;

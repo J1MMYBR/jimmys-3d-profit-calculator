@@ -1,11 +1,13 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import {
   Check,
   Copy,
+  ImagePlus,
   PackagePlus,
   Plus,
   RotateCcw,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   CatalogFilament,
@@ -30,9 +32,8 @@ import {
   getFinancialEntryUnitCost,
   type ProjectInput,
 } from '../lib/calculations';
+import { compressThumbnailDataUrl } from '../lib/imageUtils';
 import { SlicerDropzone, type SlicerImportState } from './SlicerDropzone';
-import { ModelImportHelper } from './ModelImportHelper';
-import type { DetectedPrintSpecs } from '../lib/bomParser';
 
 export interface CalculatorFormState {
   name: string;
@@ -40,7 +41,7 @@ export interface CalculatorFormState {
   qty: number;
   status: ProjectStatus;
   notes: string;
-  sourceUrl: string;
+  thumbnailDataUrl?: string;
   filaments: ProjectFilament[];
   purgeGrams: number;
   printHours: number;
@@ -60,7 +61,6 @@ interface CalculatorTabProps {
   inventoryEntries: FinancialEntry[];
   settings: PrinterSettings;
   slicerImport: SlicerImportState | null;
-  importedDescriptionText: string | null;
   onChangeForm: (updater: (prev: CalculatorFormState) => CalculatorFormState) => void;
   onSlicerImported: (fileName: string, result: SlicerParseResult) => void;
   onClearSlicer: () => void;
@@ -76,7 +76,6 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
   inventoryEntries,
   settings,
   slicerImport,
-  importedDescriptionText,
   onChangeForm,
   onSlicerImported,
   onClearSlicer,
@@ -84,13 +83,15 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
   onResetForm,
   onNotify,
 }) => {
+  const thumbInputRef = useRef<HTMLInputElement>(null);
+
   const projectInput: ProjectInput = {
     name: form.name.trim(),
     category: form.category,
     qty: Math.max(1, Number(form.qty) || 1),
     status: form.status,
     notes: form.notes.trim(),
-    sourceUrl: form.sourceUrl.trim(),
+    thumbnailDataUrl: form.thumbnailDataUrl,
     filaments: form.filaments,
     purgeGrams: Math.max(0, Number(form.purgeGrams) || 0),
     printHours: Math.max(0, Number(form.printHours) || 0),
@@ -224,41 +225,22 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
     }
   };
 
-  const handleApplyParsedDescription = (payload: {
-    suggestedTitle?: string;
-    specs: DetectedPrintSpecs;
-    specsSummary: string;
-    rawDescription: string;
-  }) => {
-    onChangeForm((prev) => {
-      const nextNotesParts: string[] = [];
-      if (prev.notes.trim()) nextNotesParts.push(prev.notes.trim());
-      if (payload.specsSummary && !prev.notes.includes(payload.specsSummary)) {
-        nextNotesParts.push(payload.specsSummary);
-      } else if (!payload.specsSummary && payload.rawDescription && !prev.notes.trim()) {
-        nextNotesParts.push(payload.rawDescription.slice(0, 320));
-      }
-
-      const hasTime =
-        payload.specs.printHours !== undefined &&
-        (payload.specs.printHours > 0 || (payload.specs.printMinutes || 0) > 0);
-
-      return {
-        ...prev,
-        name: prev.name.trim() ? prev.name : payload.suggestedTitle || prev.name,
-        printHours: hasTime ? payload.specs.printHours! : prev.printHours,
-        printMinutes: hasTime ? payload.specs.printMinutes || 0 : prev.printMinutes,
-        notes: nextNotesParts.join('\n'),
-      };
-    });
-  };
-
   const handleAddBomExtras = (extras: ProjectExtra[]) => {
     onChangeForm((prev) => ({
       ...prev,
       extras: [...prev.extras, ...extras],
     }));
     onNotify(`${extras.length} item(ns) adicionado(s) em Hardware & Extras!`, 'success');
+  };
+
+  const handleThumbUpload = async (file: File) => {
+    const compressed = await compressThumbnailDataUrl(file, 220, 0.72);
+    if (!compressed) {
+      onNotify('Não foi possível processar esta imagem.', 'error');
+      return;
+    }
+    onChangeForm((prev) => ({ ...prev, thumbnailDataUrl: compressed }));
+    onNotify('Miniatura do projeto atualizada!', 'success');
   };
 
   const handleCopyQuote = async () => {
@@ -308,35 +290,71 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
           </div>
         )}
 
-        {/* Importador de Fatiador + Link / Descrição / BOM / Bookmarklet */}
+        {/* Importador de Fatiador (Apenas Leitor de Arquivo Local) */}
         <SlicerDropzone
           imported={slicerImport}
+          inventoryEntries={inventoryEntries}
           onImported={onSlicerImported}
+          onAddBomExtras={handleAddBomExtras}
           onClear={onClearSlicer}
           onNotify={onNotify}
-        >
-          <ModelImportHelper
-            sourceUrl={form.sourceUrl}
-            inventoryEntries={inventoryEntries}
-            externalDescriptionText={importedDescriptionText}
-            onChangeSourceUrl={(url, suggestedTitle) =>
-              onChangeForm((prev) => ({
-                ...prev,
-                sourceUrl: url,
-                name: !prev.name.trim() && suggestedTitle ? suggestedTitle : prev.name,
-              }))
-            }
-            onApplyParsedDescription={handleApplyParsedDescription}
-            onAddBomExtras={handleAddBomExtras}
-            onNotify={onNotify}
-          />
-        </SlicerDropzone>
+        />
 
         {/* 1. Identificação do Projeto */}
         <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-          <h3 className="text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            1. Identificação do Projeto
-          </h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              1. Identificação do Projeto
+            </h3>
+            <div className="flex items-center gap-2">
+              {form.thumbnailDataUrl ? (
+                <div className="flex items-center gap-1.5">
+                  <img
+                    src={form.thumbnailDataUrl}
+                    alt="Miniatura do projeto"
+                    className="w-8 h-8 rounded-lg object-cover border border-slate-200 dark:border-slate-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => thumbInputRef.current?.click()}
+                    className="text-[11px] font-bold text-indigo-500 hover:underline cursor-pointer"
+                  >
+                    Trocar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeForm((prev) => ({ ...prev, thumbnailDataUrl: undefined }))
+                    }
+                    aria-label="Remover miniatura"
+                    className="p-1 rounded-md text-slate-400 hover:text-rose-500 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => thumbInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                >
+                  <ImagePlus className="w-3.5 h-3.5 text-indigo-500" />
+                  <span>Foto / Miniatura</span>
+                </button>
+              )}
+              <input
+                ref={thumbInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleThumbUpload(file);
+                  e.target.value = '';
+                }}
+              />
+            </div>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="sm:col-span-2">
               <label htmlFor="calc-name" className="block text-xs font-semibold mb-1.5">

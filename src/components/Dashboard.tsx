@@ -42,8 +42,11 @@ export const Dashboard: React.FC<DashboardProps> = ({ summary, settings }) => {
           <div className="text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white">
             {formatBRL(summary.realizedCost)}
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {summary.realizedCount} projeto(s) em andamento/vendido
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+            {summary.realizedCount} registro(s)
+            {summary.lossCount > 0
+              ? ` • Perdas: ${formatBRL(summary.lossCost)}`
+              : ' em andamento/vendido'}
           </p>
         </div>
 
@@ -84,7 +87,10 @@ export const Dashboard: React.FC<DashboardProps> = ({ summary, settings }) => {
             {formatBRL(summary.netProfit)}
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-            Margem real média: {summary.avgMargin.toFixed(1)}%
+            Margem real: {summary.avgMargin.toFixed(1)}%
+            {summary.lossCount > 0
+              ? ` (já desconta ${summary.lossCount} perda(s))`
+              : ''}
           </p>
         </div>
 

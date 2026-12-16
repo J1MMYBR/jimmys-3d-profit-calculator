@@ -1,7 +1,9 @@
-import React, { useRef, useState } from 'react';
-import { ArrowUp, FolderOpen, Loader2, X } from 'lucide-react';
-import type { SlicerParseResult } from '../types';
+import React, { useMemo, useRef, useState } from 'react';
+import { ArrowUp, Check, FolderOpen, Loader2, Wrench, X } from 'lucide-react';
+import type { FinancialEntry, ProjectExtra, SlicerParseResult } from '../types';
 import { parseSlicerFile } from '../lib/slicerParser';
+import { parseDescriptionAndBom } from '../lib/bomParser';
+import { formatBRL } from '../lib/calculations';
 
 export interface SlicerImportState {
   fileName: string;
@@ -10,25 +12,34 @@ export interface SlicerImportState {
 
 interface SlicerDropzoneProps {
   imported: SlicerImportState | null;
+  inventoryEntries: FinancialEntry[];
   onImported: (fileName: string, result: SlicerParseResult) => void;
+  onAddBomExtras: (extras: ProjectExtra[]) => void;
   onClear: () => void;
   onNotify: (message: string, type: 'success' | 'error' | 'info') => void;
-  children?: React.ReactNode;
 }
 
 export const SlicerDropzone: React.FC<SlicerDropzoneProps> = ({
   imported,
+  inventoryEntries,
   onImported,
+  onAddBomExtras,
   onClear,
   onNotify,
-  children,
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [addedBomDone, setAddedBomDone] = useState(false);
+
+  const detectedBom = useMemo(() => {
+    if (!imported?.result.description) return [];
+    return parseDescriptionAndBom(imported.result.description, inventoryEntries).bomItems;
+  }, [imported, inventoryEntries]);
 
   const handleFile = async (file: File) => {
     setIsLoading(true);
+    setAddedBomDone(false);
     try {
       const result = await parseSlicerFile(file);
       if (result.totalSeconds <= 0 && result.totalGrams <= 0) {
@@ -59,6 +70,16 @@ export const SlicerDropzone: React.FC<SlicerDropzoneProps> = ({
     setIsDragging(false);
     const file = e.dataTransfer.files?.[0];
     if (file) void handleFile(file);
+  };
+
+  const handleQuickAddBom = () => {
+    if (detectedBom.length === 0) return;
+    const extras: ProjectExtra[] = detectedBom.map((item) => ({
+      name: item.name,
+      value: Number((item.unitPrice * item.quantity).toFixed(2)),
+    }));
+    onAddBomExtras(extras);
+    setAddedBomDone(true);
   };
 
   const totalMinutes = imported ? Math.round(imported.result.totalSeconds / 60) : 0;
@@ -139,9 +160,8 @@ export const SlicerDropzone: React.FC<SlicerDropzoneProps> = ({
             ou arraste um .gcode, .gcode.3mf, .3mf ou .stl
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            Bambu Studio, OrcaSlicer, PrusaSlicer e Cura. Preenche peso, tempo, impressora e
-            filamentos. Arquivos .3mf/.stl sem fatiar viram estimativa de volume. Tudo é lido
-            localmente no seu navegador.
+            Bambu Studio, OrcaSlicer, PrusaSlicer e Cura. Preenche peso, tempo, miniatura,
+            especificações e filamentos. Tudo é lido localmente no seu navegador.
           </p>
         </div>
       </div>
@@ -247,10 +267,31 @@ export const SlicerDropzone: React.FC<SlicerDropzoneProps> = ({
               ))}
             </div>
           )}
+
+          {/* Peças/BOM detectadas automaticamente dentro da descrição embutida do .3mf */}
+          {detectedBom.length > 0 && !addedBomDone && (
+            <div className="pt-2.5 border-t border-blue-200/70 dark:border-blue-900/60 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-200 min-w-0">
+                <Wrench className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
+                <span className="truncate">
+                  <strong>{detectedBom.length} peça(s)</strong> detectada(s) no .3mf:{' '}
+                  {detectedBom.map((b) => b.name).join(', ')}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleQuickAddBom}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white text-[11px] font-bold transition cursor-pointer shrink-0"
+              >
+                <Check className="w-3 h-3" />
+                <span>
+                  Adicionar em Hardware ({formatBRL(detectedBom.reduce((acc, b) => acc + b.unitPrice * b.quantity, 0))})
+                </span>
+              </button>
+            </div>
+          )}
         </div>
       )}
-
-      {children}
     </div>
   );
 };

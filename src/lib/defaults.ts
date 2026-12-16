@@ -4,6 +4,8 @@ import type {
   FinancialEntry,
   Project,
   ProjectCategory,
+  ProjectOrder,
+  ProjectOrderStatus,
   ProjectStatus,
 } from '../types';
 
@@ -238,7 +240,7 @@ export function normalizeState(raw: unknown): AppState {
     qty: Math.max(1, Number(p.qty) || 1),
     status: PROJECT_STATUSES.includes(p.status as ProjectStatus) ? (p.status as ProjectStatus) : 'Ideia',
     notes: p.notes || '',
-    sourceUrl: p.sourceUrl || '',
+    thumbnailDataUrl: typeof p.thumbnailDataUrl === 'string' ? p.thumbnailDataUrl : undefined,
     filaments: Array.isArray(p.filaments) && p.filaments.length > 0
       ? p.filaments.map((pf) => ({
           filamentId: pf.filamentId || filaments[0].id,
@@ -266,6 +268,40 @@ export function normalizeState(raw: unknown): AppState {
         ? Number(p.finalPriceOverride)
         : null,
     slicerMeta: p.slicerMeta || null,
+    orders: Array.isArray(p.orders)
+      ? p.orders.map((o, oIdx): ProjectOrder => {
+          const validStatuses: ProjectOrderStatus[] = [
+            'Em Andamento',
+            'Vendido',
+            'Perda / Falha',
+          ];
+          return {
+            id: o.id || `ord_${idx}_${oIdx}_${Date.now()}`,
+            status: validStatuses.includes(o.status as ProjectOrderStatus)
+              ? (o.status as ProjectOrderStatus)
+              : 'Em Andamento',
+            quantity: Math.max(1, Number(o.quantity) || 1),
+            date: o.date || new Date().toISOString().slice(0, 10),
+            customer: o.customer || '',
+            customization: o.customization || '',
+            extraCost: Math.max(0, Number(o.extraCost) || 0),
+            salePrice: Math.max(0, Number(o.salePrice) || 0),
+            marketplaceFeePercent: Math.max(
+              0,
+              Math.min(90, Number(o.marketplaceFeePercent) || 0)
+            ),
+            lossPercent:
+              o.lossPercent !== undefined
+                ? Math.max(1, Math.min(100, Number(o.lossPercent) || 100))
+                : 100,
+            notes: o.notes || '',
+            unitCostSnapshot: Math.max(0, Number(o.unitCostSnapshot) || 0),
+            unitWearSnapshot: Math.max(0, Number(o.unitWearSnapshot) || 0),
+            unitHoursSnapshot: Math.max(0, Number(o.unitHoursSnapshot) || 0),
+            createdAt: o.createdAt || new Date().toISOString(),
+          };
+        })
+      : [],
     createdAt: p.createdAt || new Date().toISOString(),
   }));
 

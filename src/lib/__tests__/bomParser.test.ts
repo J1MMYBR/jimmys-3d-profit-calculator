@@ -1,22 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import {
-  buildBookmarkletCode,
-  decodeBookmarkletPayload,
-  extractModelNameFromUrl,
-  getSourceSiteLabel,
-  parseDescriptionAndBom,
-} from '../bomParser';
+import { parseDescriptionAndBom } from '../bomParser';
 import type { FinancialEntry } from '../../types';
 
 describe('bomParser', () => {
-  it('extracts clean model title and platform label from MakerWorld URL', () => {
-    const url =
-      'https://makerworld.com/en/models/573679-airsoft-speedloader-m4-ar15?from=search#profileId-493930';
-    expect(getSourceSiteLabel(url)).toBe('MakerWorld');
-    expect(extractModelNameFromUrl(url)).toBe('Airsoft Speedloader M4 Ar15');
-  });
-
-  it('parses MakerWorld description, specs, and BOM items (Airsoft speedloader example)', () => {
+  it('parses MakerWorld description, specs, and BOM items with inventory price matching', () => {
     const description = `
 Airsoft speedloader m4/ar15
 
@@ -81,27 +68,5 @@ You will need:
     expect(res.bomItems[1].quantity).toBe(1);
     expect(res.bomItems[1].name).toContain('spring');
     expect(res.bomItems[2].name).toContain('nail');
-  });
-
-  it('builds a syntactically valid bookmarklet and decodes UTF-8 base64 payloads', () => {
-    const code = buildBookmarkletCode('https://j1mmybr.github.io/jimmys-3d-profit-calculator/');
-    expect(code.startsWith('javascript:')).toBe(true);
-    expect(code).toContain('j1mmybr.github.io/jimmys-3d-profit-calculator/');
-    // Valida sintaxe JS do bookmarklet gerado
-    expect(() => new Function(code.replace(/^javascript:/, ''))).not.toThrow();
-
-    const payload = {
-      title: 'Peça Café & Ação',
-      url: 'https://makerworld.com/en/models/573679-airsoft-speedloader-m4-ar15',
-      description: 'You need:\n2 m3x10mm',
-      profileTitle: '0.2mm layer, 2 walls, 15% infill',
-      printHours: 5,
-      printMinutes: 54,
-      weightGrams: 48.5,
-      filaments: [{ type: 'PLA', color: '#4B5320', grams: 48.5 }],
-    };
-    const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
-    const decoded = decodeBookmarkletPayload(`#import=${encodeURIComponent(b64)}`);
-    expect(decoded).toEqual(payload);
   });
 });

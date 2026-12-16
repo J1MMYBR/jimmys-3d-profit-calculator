@@ -3,6 +3,7 @@ import {
   buildWhatsAppQuote,
   calculateDashboardSummary,
   calculateFinanceSummary,
+  calculateOrderMetrics,
   calculateProjectMetrics,
   getAmortizationPerHour,
   getFinancialEntryUnitCost,
@@ -10,7 +11,7 @@ import {
   isFinancialEntryOverdue,
 } from '../calculations';
 import { getDefaultState } from '../defaults';
-import type { FinancialEntry } from '../../types';
+import type { FinancialEntry, ProjectOrder } from '../../types';
 
 describe('calculations', () => {
   it('computes printer total value for cash vs installments', () => {
@@ -188,5 +189,77 @@ describe('calculations', () => {
     expect(fin.settledReceivables).toBe(100);
     expect(fin.netGeneralBalance).toBe(-220);
     expect(fin.projectedPendingBalance).toBe(50);
+  });
+
+  it('computes multiple orders with customizations and failure losses in Dashboard summary', () => {
+    const state = getDefaultState();
+    const baseProj = { ...state.projects[0] };
+    const orders: ProjectOrder[] = [
+      {
+        id: 'o1',
+        status: 'Vendido',
+        quantity: 2,
+        date: '2026-12-10',
+        customer: 'João',
+        customization: 'Verde Oliva + Nome gravado',
+        extraCost: 10,
+        salePrice: 200,
+        marketplaceFeePercent: 10, // R$ 20 fee
+        unitCostSnapshot: 30, // 2 * 30 + 10 = 70 cost
+        unitWearSnapshot: 4, // 2 * 4 = 8 wear
+        unitHoursSnapshot: 2,
+        createdAt: '2026-12-10T00:00:00Z',
+      },
+      {
+        id: 'o2',
+        status: 'Em Andamento',
+        quantity: 1,
+        date: '2026-12-12',
+        extraCost: 0,
+        salePrice: 100,
+        marketplaceFeePercent: 0,
+        unitCostSnapshot: 30,
+        unitWearSnapshot: 4,
+        unitHoursSnapshot: 2,
+        createdAt: '2026-12-12T00:00:00Z',
+      },
+      {
+        id: 'o3',
+        status: 'Perda / Falha',
+        quantity: 1,
+        date: '2026-12-13',
+        extraCost: 5,
+        salePrice: 0,
+        marketplaceFeePercent: 0,
+        lossPercent: 50, // 30 * 50% + 5 = 20 lost
+        notes: 'Spaghetti na metade',
+        unitCostSnapshot: 30,
+        unitWearSnapshot: 4,
+        unitHoursSnapshot: 2,
+        createdAt: '2026-12-13T00:00:00Z',
+      },
+    ];
+
+    const mSold = calculateOrderMetrics(orders[0]);
+    expect(mSold.cost).toBe(70);
+    expect(mSold.marketplaceFeeCost).toBe(20);
+    expect(mSold.profit).toBe(110); // 200 - 20 - 70
+
+    const mLoss = calculateOrderMetrics(orders[2]);
+    expect(mLoss.cost).toBe(20);
+    expect(mLoss.profit).toBe(-20);
+
+    const summary = calculateDashboardSummary({
+      ...state,
+      projects: [{ ...baseProj, orders }],
+    });
+    expect(summary.soldCount).toBe(2);
+    expect(summary.inProgressCount).toBe(1);
+    expect(summary.lossCount).toBe(1);
+    expect(summary.lossCost).toBe(20);
+    expect(summary.revenue).toBe(200);
+    expect(summary.realizedCost).toBe(70 + 30 + 20); // 120
+    expect(summary.netProfit).toBe(110 - 20); // 90 (já descontando a perda)
+    expect(summary.cashflow).toBe(200 - 20 - 120); // 60
   });
 });
