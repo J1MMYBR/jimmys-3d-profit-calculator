@@ -136,7 +136,7 @@ function findMatchingInventory(
 }
 
 const HARDWARE_KEYWORDS =
-  /\b(m[2-8](?:\s*x\s*\d+(?:-\d+)?(?:mm)?)?|nut|nuts|porca|porcas|screw|screws|bolt|bolts|parafuso|parafusos|washer|arruela|insert|inserts|inserto|insertos|spring|mola|magnet|magnets|im[aã]s?|bearing|rolamento|608|esp32|esp-?32|arduino|raspberry|sensor|led|switch|interruptor|battery|bateria|usb-?c|cable|cabo|o-?ring|rod|haste|pin|pino|glue|cola|rubber|silicone)\b/i;
+  /\b(m[2-8](?:\s*x\s*\d+(?:-\d+)?(?:mm)?)?|nut|nuts|porca|porcas|screw|screws|bolt|bolts|parafuso|parafusos|nail|nails|prego|pregos|hinge|dobradi[cç]a|washer|arruela|insert|inserts|inserto|insertos|spring|mola|magnet|magnets|im[aã]s?|bearing|rolamento|608|esp32|esp-?32|arduino|raspberry|sensor|led|switch|interruptor|battery|bateria|usb-?c|cable|cabo|o-?ring|rod|haste|pin|pino|glue|cola|rubber|silicone)\b/i;
 
 const BOM_SECTION_HEADER =
   /^(?:you(?:\s+will)?\s+need|what\s+you\s+need|bom|bill\s+of\s+materials|hardware(?:\s+needed|\s+required)?|parts(?:\s+needed|\s+list)?|materials?(?:\s+needed)?|required\s+parts|voc[eê]\s+(?:vai\s+)?precisa(?:r)?|lista\s+de\s+(?:materiais|pe[cç]as)|itens?\s+necess[aá]rios?|parafusos)\s*:?\s*$/i;
@@ -249,8 +249,12 @@ export function parseDescriptionAndBom(
     // Remover marcadores de lista (-, *, •)
     const stripped = line.replace(/^[-*•▪▸]\s*/, '').trim();
 
-    // Formato: "6 m3x10mm", "4x insertos M3", "1 half pen spring", "2 pcs M6 nut"
-    const qtyMatch = stripped.match(/^(\d+)\s*(?:x|un\.?|pcs?\.?)?\s+(.+)$/i);
+    // Formatos suportados:
+    // - "6 m3x10mm", "4x insertos M3", "1 half pen spring", "2 pcs M6 nut"
+    // - "(x2) 1.5cm thin wood screws", "(2x) M3 nut", "x2 spring"
+    const parenQtyMatch = stripped.match(/^\(?[xX](\d+)\)?\s+(.+)$/) ||
+      stripped.match(/^\((\d+)[xX]?\)\s+(.+)$/);
+    const qtyMatch = parenQtyMatch || stripped.match(/^(\d+)\s*(?:x|un\.?|pcs?\.?)?\s+(.+)$/i);
     const hasHardwareKeyword = HARDWARE_KEYWORDS.test(stripped);
 
     if ((inBomSection && (qtyMatch || stripped.length <= 50)) || (qtyMatch && hasHardwareKeyword)) {

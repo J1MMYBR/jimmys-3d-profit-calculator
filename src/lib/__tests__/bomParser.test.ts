@@ -67,6 +67,22 @@ Printed with:
     expect(res.bomItems[5].name).toBe('half pen spring');
   });
 
+  it('parses MakerWorld (x2) / (x1) BOM list format from decoded 3MF descriptions', () => {
+    const desc = `
+You will need:
+- (x2) 1.5cm thin wood screws
+- (x1) 2.5-3.0 cm spring with a diameter of about 5-6mm
+- (x1) very thin nail to use as a hinge for the cap
+`;
+    const res = parseDescriptionAndBom(desc);
+    expect(res.bomItems).toHaveLength(3);
+    expect(res.bomItems[0].quantity).toBe(2);
+    expect(res.bomItems[0].name).toBe('2x 1.5cm thin wood screws');
+    expect(res.bomItems[1].quantity).toBe(1);
+    expect(res.bomItems[1].name).toContain('spring');
+    expect(res.bomItems[2].name).toContain('nail');
+  });
+
   it('builds a valid bookmarklet and decodes UTF-8 base64 payloads', () => {
     const code = buildBookmarkletCode('https://j1mmybr.github.io/jimmys-3d-profit-calculator/');
     expect(code.startsWith('javascript:')).toBe(true);

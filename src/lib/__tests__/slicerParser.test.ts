@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  compute3mfModelVolumeMm3,
   computeStlVolumeMm3,
+  get3mfTransformVolumeScale,
   parse3mfModelMetadataXml,
   parseDurationToSeconds,
   parseGcodeText,
@@ -15,18 +17,62 @@ describe('slicerParser', () => {
     expect(parseDurationToSeconds('5.9 h')).toBe(Math.round(5.9 * 3600));
   });
 
-  it('extracts Title, Designer, and Description from 3MF model XML', () => {
+  it('extracts Title, Designer, and double-escaped HTML Description from 3MF model XML', () => {
     const xml = `
       <model unit="millimeter">
-        <metadata name="Title">Airsoft speedloader m4/ar15</metadata>
-        <metadata name="Designer">KP design</metadata>
-        <metadata name="Description">You need: 1 m3x30mm &amp; 1 m6 nut</metadata>
+        <metadata name="Title">Airsoft BB Speedloader storage container</metadata>
+        <metadata name="Designer">Codrut</metadata>
+        <metadata name="Description">&amp;lt;p&amp;gt;You will need:&amp;lt;/p&amp;gt;&amp;lt;ul&amp;gt;&amp;lt;li&amp;gt;(x2) 1.5cm thin wood screws&amp;lt;/li&amp;gt;&amp;lt;li&amp;gt;(x1) 2.5-3.0 cm spring&amp;lt;/li&amp;gt;&amp;lt;/ul&amp;gt;</metadata>
       </model>
     `;
     const meta = parse3mfModelMetadataXml(xml);
-    expect(meta.modelTitle).toBe('Airsoft speedloader m4/ar15');
-    expect(meta.designer).toBe('KP design');
-    expect(meta.description).toBe('You need: 1 m3x30mm & 1 m6 nut');
+    expect(meta.modelTitle).toBe('Airsoft BB Speedloader storage container');
+    expect(meta.designer).toBe('Codrut');
+    expect(meta.description).toContain('You will need:');
+    expect(meta.description).toContain('(x2) 1.5cm thin wood screws');
+    expect(meta.description).toContain('(x1) 2.5-3.0 cm spring');
+  });
+
+  it('applies 3MF build transform scaling (e.g. 1/25.4 inch-to-mm scale) to prevent inflated volumes', () => {
+    // 1/25.4 scale matrix from real MakerWorld 3MF
+    const scale = get3mfTransformVolumeScale(
+      '6.54467e-06 0.0393704 2.30607e-05 0.0393701 -6.56038e-06 4.15714e-05 4.15757e-05 2.30533e-05 -0.0393703 128 202 4.9'
+    );
+    expect(scale).toBeCloseTo(1 / (25.4 ** 3), 7);
+
+    // 100mm cube scaled by 0.1 on each axis -> 10mm cube = 1000mm3 (1 cm3)
+    const scaledCubeXml = `
+      <model unit="millimeter">
+        <resources>
+          <object id="1" type="model">
+            <mesh>
+              <vertices>
+                <vertex x="0" y="0" z="0"/>
+                <vertex x="100" y="0" z="0"/>
+                <vertex x="100" y="100" z="0"/>
+                <vertex x="0" y="100" z="0"/>
+                <vertex x="0" y="0" z="100"/>
+                <vertex x="100" y="0" z="100"/>
+                <vertex x="100" y="100" z="100"/>
+                <vertex x="0" y="100" z="100"/>
+              </vertices>
+              <triangles>
+                <triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="3" v3="2"/>
+                <triangle v1="4" v2="5" v3="6"/><triangle v1="4" v2="6" v3="7"/>
+                <triangle v1="0" v2="1" v3="5"/><triangle v1="0" v2="5" v3="4"/>
+                <triangle v1="2" v2="3" v3="7"/><triangle v1="2" v2="7" v3="6"/>
+                <triangle v1="0" v2="4" v3="7"/><triangle v1="0" v2="7" v3="3"/>
+                <triangle v1="1" v2="2" v3="6"/><triangle v1="1" v2="6" v3="5"/>
+              </triangles>
+            </mesh>
+          </object>
+        </resources>
+        <build>
+          <item objectid="1" transform="0.1 0 0 0 0.1 0 0 0 0.1 0 0 0" printable="1"/>
+        </build>
+      </model>
+    `;
+    expect(compute3mfModelVolumeMm3(scaledCubeXml)).toBeCloseTo(1000, 1);
   });
 
   it('extracts nozzle, layer, walls, infill, and filaments from Bambu project_settings.config JSON', () => {

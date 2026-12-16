@@ -197,29 +197,54 @@ export interface ThreeMfExtraMetadata {
 }
 
 /**
- * Extrai metadados de projeto (Título, Autor, Descrição) do XML 3D/3dmodel.model.
+ * Decodifica entidades HTML (incluindo double-escape usado pelo Bambu Studio/MakerWorld,
+ * ex: "&amp;lt;li&amp;gt;") preservando quebras de linha de <br>, </p> e <li>.
  */
-export function parse3mfModelMetadataXml(
-  xmlText: string
-): Pick<ThreeMfExtraMetadata, 'modelTitle' | 'designer' | 'description'> {
-  const out: Pick<ThreeMfExtraMetadata, 'modelTitle' | 'designer' | 'description'> = {};
-  const metaRegex = /<metadata\b[^>]*name=["']([^"']+)["'][^>]*>([\s\S]*?)<\/metadata>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = metaRegex.exec(xmlText)) !== null) {
-    const name = match[1].trim().toLowerCase();
-    const value = match[2]
+function decodeHtmlRichText(raw: string): string {
+  const decodeOnce = (s: string) =>
+    s
       .replace(/&amp;/g, '&')
       .replace(/&lt;/g, '<')
       .replace(/&gt;/g, '>')
       .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&nbsp;/g, ' ');
+
+  // Decodifica até 2x para lidar com double-escape (&amp;lt;p&amp;gt;)
+  const unescaped = decodeOnce(decodeOnce(raw));
+  return unescaped
+    .replace(/<\s*br\s*\/?>/gi, '\n')
+    .replace(/<\s*\/p\s*>/gi, '\n')
+    .replace(/<\s*li\b[^>]*>/gi, '\n- ')
+    .replace(/<\s*\/li\s*>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Extrai metadados de projeto (Título, Autor, Descrição, Perfil) do XML 3D/3dmodel.model.
+ */
+export function parse3mfModelMetadataXml(
+  xmlText: string
+): Pick<ThreeMfExtraMetadata, 'modelTitle' | 'designer' | 'description'> & {
+  profileTitle?: string;
+} {
+  const out: Pick<ThreeMfExtraMetadata, 'modelTitle' | 'designer' | 'description'> & {
+    profileTitle?: string;
+  } = {};
+  const metaRegex = /<metadata\b[^>]*name=["']([^"']+)["'][^>]*>([\s\S]*?)<\/metadata>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = metaRegex.exec(xmlText)) !== null) {
+    const name = match[1].trim().toLowerCase();
+    const rawVal = match[2];
+    const value = decodeHtmlRichText(rawVal);
     if (!value) continue;
     if (name === 'title' && !out.modelTitle) out.modelTitle = value;
     if ((name === 'designer' || name === 'author') && !out.designer) out.designer = value;
     if (name === 'description' && !out.description) out.description = value;
+    if (name === 'profiletitle' && !out.profileTitle) out.profileTitle = value;
   }
   return out;
 }
@@ -368,34 +393,221 @@ function signedTriangleVolume(
   return (-v321 + v231 + v312 - v132 - v213 + v123) / 6.0;
 }
 
+function get3mfUnitToMmScale(xmlText: string): number {
+  const m = xmlText.match(/<model\b[^>]*unit=["']([^"']+)["']/i);
+  const unit = (m?.[1] || 'millimeter').toLowerCase();
+  switch (unit) {
+    case 'micron':
+      return 0.001;
+    case 'millimeter':
+      return 1;
+    case 'centimeter':
+      return 10;
+    case 'inch':
+      return 25.4;
+    case 'foot':
+      return 304.8;
+    case 'meter':
+      return 1000;
+    default:
+      return 1;
+  }
+}
+
 /**
- * Calcula o volume de um arquivo .model do formato 3MF (em mm³) via soma de tetraedros assinados.
+ * Calcula |det(M_3x3)| de uma matriz afim 3MF (12 números) — fator exato de escala de volume.
+ */
+export function get3mfTransformVolumeScale(transformAttr: string | null | undefined): number {
+  if (!transformAttr) return 1;
+  const nums = transformAttr
+    .trim()
+    .split(/\s+/)
+    .map(Number);
+  if (nums.length < 9 || nums.slice(0, 9).some((n) => Number.isNaN(n))) {
+    return 1;
+  }
+  const [m00, m01, m02, m10, m11, m12, m20, m21, m22] = nums;
+  const det =
+    m00 * (m11 * m22 - m12 * m21) -
+    m01 * (m10 * m22 - m12 * m20) +
+    m02 * (m10 * m21 - m11 * m20);
+  return Math.abs(det);
+}
+
+interface ParsedModelObject {
+  meshVolumeMm3: number;
+  components: Array<{ path?: string; objectId: string; volumeScale: number }>;
+}
+
+/**
+ * Faz o parse de um arquivo .model 3MF por objeto (usando regex rápido e seguro,
+ * compatível tanto no navegador quanto em testes Node sem DOMParser).
+ */
+export function parse3mfModelObjects(xmlText: string): {
+  unitScaleCubed: number;
+  objects: Map<string, ParsedModelObject>;
+  buildItems: Array<{ objectId: string; volumeScale: number; printable: boolean }>;
+} {
+  const unitScale = get3mfUnitToMmScale(xmlText);
+  const unitScaleCubed = unitScale * unitScale * unitScale;
+  const objects = new Map<string, ParsedModelObject>();
+
+  const objectRegex = /<object\b([^>]*)>([\s\S]*?)<\/object>/gi;
+  let objMatch: RegExpExecArray | null;
+  while ((objMatch = objectRegex.exec(xmlText)) !== null) {
+    const attrs = objMatch[1];
+    const body = objMatch[2];
+    const idMatch = attrs.match(/\bid=["']([^"']+)["']/i);
+    if (!idMatch) continue;
+    const objId = idMatch[1];
+
+    // Volume das malhas diretamente dentro deste <object>
+    let meshVolTotal = 0;
+    const meshRegex = /<mesh\b[^>]*>([\s\S]*?)<\/mesh>/gi;
+    let meshMatch: RegExpExecArray | null;
+    while ((meshMatch = meshRegex.exec(body)) !== null) {
+      const meshBody = meshMatch[1];
+      const verts: [number, number, number][] = [];
+      const vRegex =
+        /<vertex\b[^>]*x=["']([^"']+)["'][^>]*y=["']([^"']+)["'][^>]*z=["']([^"']+)["']/gi;
+      let vm: RegExpExecArray | null;
+      while ((vm = vRegex.exec(meshBody)) !== null) {
+        verts.push([parseFloat(vm[1]), parseFloat(vm[2]), parseFloat(vm[3])]);
+      }
+
+      let meshVol = 0;
+      const tRegex =
+        /<triangle\b[^>]*v1=["'](\d+)["'][^>]*v2=["'](\d+)["'][^>]*v3=["'](\d+)["']/gi;
+      let tm: RegExpExecArray | null;
+      while ((tm = tRegex.exec(meshBody)) !== null) {
+        const v1 = verts[parseInt(tm[1], 10)];
+        const v2 = verts[parseInt(tm[2], 10)];
+        const v3 = verts[parseInt(tm[3], 10)];
+        if (!v1 || !v2 || !v3) continue;
+        meshVol += signedTriangleVolume(v1, v2, v3);
+      }
+      meshVolTotal += Math.abs(meshVol) * unitScaleCubed;
+    }
+
+    // Referências <component> (produção 3MF multi-arquivo do Bambu Studio / MakerWorld)
+    const components: ParsedModelObject['components'] = [];
+    const compRegex = /<component\b([^>]*)\/?>/gi;
+    let compMatch: RegExpExecArray | null;
+    while ((compMatch = compRegex.exec(body)) !== null) {
+      const cAttrs = compMatch[1];
+      const cObjId = cAttrs.match(/\bobjectid=["']([^"']+)["']/i)?.[1];
+      if (!cObjId) continue;
+      const cPath = cAttrs.match(/\b(?:\w+:)?path=["']([^"']+)["']/i)?.[1];
+      const cTransform = cAttrs.match(/\btransform=["']([^"']+)["']/i)?.[1];
+      components.push({
+        path: cPath ? cPath.replace(/^\/+/, '') : undefined,
+        objectId: cObjId,
+        volumeScale: get3mfTransformVolumeScale(cTransform),
+      });
+    }
+
+    objects.set(objId, { meshVolumeMm3: meshVolTotal, components });
+  }
+
+  // Itens do <build> com suas matrizes de escala/transformação
+  const buildItems: Array<{ objectId: string; volumeScale: number; printable: boolean }> = [];
+  const buildSection = xmlText.match(/<build\b[^>]*>([\s\S]*?)<\/build>/i)?.[1];
+  if (buildSection) {
+    const itemRegex = /<item\b([^>]*)\/?>/gi;
+    let itemMatch: RegExpExecArray | null;
+    while ((itemMatch = itemRegex.exec(buildSection)) !== null) {
+      const iAttrs = itemMatch[1];
+      const objId = iAttrs.match(/\bobjectid=["']([^"']+)["']/i)?.[1];
+      if (!objId) continue;
+      const transform = iAttrs.match(/\btransform=["']([^"']+)["']/i)?.[1];
+      const printableRaw = iAttrs.match(/\bprintable=["']([^"']+)["']/i)?.[1];
+      buildItems.push({
+        objectId: objId,
+        volumeScale: get3mfTransformVolumeScale(transform),
+        printable: printableRaw !== '0' && printableRaw?.toLowerCase() !== 'false',
+      });
+    }
+  }
+
+  return { unitScaleCubed, objects, buildItems };
+}
+
+/**
+ * Calcula o volume real (em mm³) de um pacote .3mf respeitando <build>, <component>
+ * e o determinante |det(M)| das matrizes de transformação (corrige escalas polegada/mm).
+ */
+export async function compute3mfZipVolumeMm3(zip: JSZip): Promise<number> {
+  const fileNames = Object.keys(zip.files);
+  const modelKeys = fileNames.filter((n) => /\.model$/i.test(n));
+  if (modelKeys.length === 0) return 0;
+
+  // Mapa case-insensitive: caminho normalizado -> dados parseados do .model
+  const parsedModels = new Map<string, ReturnType<typeof parse3mfModelObjects>>();
+  for (const key of modelKeys) {
+    const xmlText = await zip.files[key].async('text');
+    parsedModels.set(key.replace(/^\/+/, '').toLowerCase(), parse3mfModelObjects(xmlText));
+  }
+
+  const rootKey =
+    modelKeys.find((n) => /^3d\/3dmodel\.model$/i.test(n))?.replace(/^\/+/, '').toLowerCase() ||
+    modelKeys[0].replace(/^\/+/, '').toLowerCase();
+
+  const rootModel = parsedModels.get(rootKey);
+
+  const resolveObjectVolume = (
+    modelKey: string,
+    objectId: string,
+    depth: number
+  ): number => {
+    if (depth > 10) return 0;
+    const model = parsedModels.get(modelKey);
+    const obj = model?.objects.get(objectId);
+    if (!obj) return 0;
+    let total = obj.meshVolumeMm3;
+    for (const comp of obj.components) {
+      const targetKey = comp.path ? comp.path.toLowerCase() : modelKey;
+      total += resolveObjectVolume(targetKey, comp.objectId, depth + 1) * comp.volumeScale;
+    }
+    return total;
+  };
+
+  if (rootModel && rootModel.buildItems.length > 0) {
+    let totalVol = 0;
+    for (const item of rootModel.buildItems) {
+      if (!item.printable) continue;
+      totalVol += resolveObjectVolume(rootKey, item.objectId, 0) * item.volumeScale;
+    }
+    if (totalVol > 0) return totalVol;
+  }
+
+  // Fallback caso não exista seção <build>
+  let fallbackVol = 0;
+  for (const model of parsedModels.values()) {
+    for (const obj of model.objects.values()) {
+      fallbackVol += obj.meshVolumeMm3;
+    }
+  }
+  return fallbackVol;
+}
+
+/**
+ * Calcula o volume de um arquivo .model isolado (em mm³) via soma de tetraedros assinados.
  */
 export function compute3mfModelVolumeMm3(xmlText: string): number {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(xmlText, 'application/xml');
+  const parsed = parse3mfModelObjects(xmlText);
+  if (parsed.buildItems.length > 0) {
+    let total = 0;
+    for (const item of parsed.buildItems) {
+      if (!item.printable) continue;
+      const obj = parsed.objects.get(item.objectId);
+      if (obj) total += obj.meshVolumeMm3 * item.volumeScale;
+    }
+    if (total > 0) return total;
+  }
   let totalVol = 0;
-
-  doc.querySelectorAll('mesh').forEach((mesh) => {
-    const verts: [number, number, number][] = [];
-    mesh.querySelectorAll('vertices > vertex').forEach((v) => {
-      verts.push([
-        parseFloat(v.getAttribute('x') || '0'),
-        parseFloat(v.getAttribute('y') || '0'),
-        parseFloat(v.getAttribute('z') || '0'),
-      ]);
-    });
-    let meshVol = 0;
-    mesh.querySelectorAll('triangles > triangle').forEach((t) => {
-      const v1 = verts[parseInt(t.getAttribute('v1') || '-1', 10)];
-      const v2 = verts[parseInt(t.getAttribute('v2') || '-1', 10)];
-      const v3 = verts[parseInt(t.getAttribute('v3') || '-1', 10)];
-      if (!v1 || !v2 || !v3) return;
-      meshVol += signedTriangleVolume(v1, v2, v3);
-    });
-    totalVol += Math.abs(meshVol);
-  });
-
+  for (const obj of parsed.objects.values()) {
+    totalVol += obj.meshVolumeMm3;
+  }
   return totalVol;
 }
 
@@ -570,17 +782,13 @@ async function parse3mfFile(file: File): Promise<SlicerParseResult> {
     }
   }
 
-  // 3) Fallback: 3MF sem fatiar (calcular volume da malha 3D + usar metadados do perfil)
+  // 3) Fallback: 3MF sem fatiar (calcular volume real da malha 3D respeitando matrizes de transformação)
   const modelKeys = fileNames.filter((n) => /\.model$/i.test(n));
   if (modelKeys.length === 0) {
     throw new Error('Nenhum modelo 3D ou G-code encontrado dentro do .3mf.');
   }
 
-  let totalVolumeMm3 = 0;
-  for (const key of modelKeys) {
-    const xmlText = await zip.files[key].async('text');
-    totalVolumeMm3 += compute3mfModelVolumeMm3(xmlText);
-  }
+  const totalVolumeMm3 = await compute3mfZipVolumeMm3(zip);
 
   const label = extraMeta.layerHeight || extraMeta.infillDensity
     ? '3MF Perfil Bambu / MakerWorld'
