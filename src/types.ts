@@ -95,6 +95,14 @@ export interface SlicerMetadata {
   printer?: string;
   isEstimate: boolean;
   volumeCm3?: number;
+  layerHeight?: string;
+  nozzleDiameter?: string;
+  wallLoops?: number;
+  infillDensity?: string;
+  plateCount?: number;
+  modelTitle?: string;
+  designer?: string;
+  description?: string;
 }
 
 export interface Project {
@@ -104,6 +112,7 @@ export interface Project {
   qty: number;
   status: ProjectStatus;
   notes: string;
+  sourceUrl?: string;
   filaments: ProjectFilament[];
   purgeGrams: number;
   printHours: number;
@@ -189,6 +198,14 @@ export interface SlicerParseResult {
   isEstimate: boolean;
   volumeCm3?: number;
   layerHeight?: string;
+  nozzleDiameter?: string;
+  wallLoops?: number;
+  infillDensity?: string;
+  plateCount?: number;
+  modelTitle?: string;
+  designer?: string;
+  description?: string;
+  thumbnailDataUrl?: string;
 }
 
 export interface ToastItem {

@@ -1,15 +1,53 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeStlVolumeMm3,
+  parse3mfModelMetadataXml,
   parseDurationToSeconds,
   parseGcodeText,
+  parseProjectSettingsJson,
 } from '../slicerParser';
 
 describe('slicerParser', () => {
-  it('parses duration strings from Bambu, Prusa, and Cura', () => {
+  it('parses duration strings from Bambu, Prusa, Cura, and MakerWorld decimal hours', () => {
     expect(parseDurationToSeconds('2h 30m 15s')).toBe(9015);
     expect(parseDurationToSeconds('1d 2h 5m')).toBe(86400 + 7200 + 300);
     expect(parseDurationToSeconds('5400')).toBe(5400);
+    expect(parseDurationToSeconds('5.9 h')).toBe(Math.round(5.9 * 3600));
+  });
+
+  it('extracts Title, Designer, and Description from 3MF model XML', () => {
+    const xml = `
+      <model unit="millimeter">
+        <metadata name="Title">Airsoft speedloader m4/ar15</metadata>
+        <metadata name="Designer">KP design</metadata>
+        <metadata name="Description">You need: 1 m3x30mm &amp; 1 m6 nut</metadata>
+      </model>
+    `;
+    const meta = parse3mfModelMetadataXml(xml);
+    expect(meta.modelTitle).toBe('Airsoft speedloader m4/ar15');
+    expect(meta.designer).toBe('KP design');
+    expect(meta.description).toBe('You need: 1 m3x30mm & 1 m6 nut');
+  });
+
+  it('extracts nozzle, layer, walls, infill, and filaments from Bambu project_settings.config JSON', () => {
+    const json = JSON.stringify({
+      printer_model: 'Bambu Lab A1',
+      nozzle_diameter: ['0.4'],
+      layer_height: '0.16',
+      wall_loops: '3',
+      sparse_infill_density: '20%',
+      filament_type: ['PLA', 'TPU'],
+      filament_colour: ['#4B5320', '#111111'],
+    });
+    const parsed = parseProjectSettingsJson(json);
+    expect(parsed.printer).toBe('Bambu Lab A1');
+    expect(parsed.nozzleDiameter).toBe('0.4mm');
+    expect(parsed.layerHeight).toBe('0.16mm');
+    expect(parsed.wallLoops).toBe(3);
+    expect(parsed.infillDensity).toBe('20%');
+    expect(parsed.infillPercentNumber).toBe(20);
+    expect(parsed.filamentTypes).toEqual(['PLA', 'TPU']);
+    expect(parsed.filamentColors).toEqual(['#4B5320', '#111111']);
   });
 
   it('parses multi-color Bambu Studio G-code metadata', () => {

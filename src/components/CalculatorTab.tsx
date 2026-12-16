@@ -31,6 +31,8 @@ import {
   type ProjectInput,
 } from '../lib/calculations';
 import { SlicerDropzone, type SlicerImportState } from './SlicerDropzone';
+import { ModelImportHelper } from './ModelImportHelper';
+import type { DetectedPrintSpecs } from '../lib/bomParser';
 
 export interface CalculatorFormState {
   name: string;
@@ -38,6 +40,7 @@ export interface CalculatorFormState {
   qty: number;
   status: ProjectStatus;
   notes: string;
+  sourceUrl: string;
   filaments: ProjectFilament[];
   purgeGrams: number;
   printHours: number;
@@ -57,6 +60,7 @@ interface CalculatorTabProps {
   inventoryEntries: FinancialEntry[];
   settings: PrinterSettings;
   slicerImport: SlicerImportState | null;
+  importedDescriptionText: string | null;
   onChangeForm: (updater: (prev: CalculatorFormState) => CalculatorFormState) => void;
   onSlicerImported: (fileName: string, result: SlicerParseResult) => void;
   onClearSlicer: () => void;
@@ -72,6 +76,7 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
   inventoryEntries,
   settings,
   slicerImport,
+  importedDescriptionText,
   onChangeForm,
   onSlicerImported,
   onClearSlicer,
@@ -85,6 +90,7 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
     qty: Math.max(1, Number(form.qty) || 1),
     status: form.status,
     notes: form.notes.trim(),
+    sourceUrl: form.sourceUrl.trim(),
     filaments: form.filaments,
     purgeGrams: Math.max(0, Number(form.purgeGrams) || 0),
     printHours: Math.max(0, Number(form.printHours) || 0),
@@ -105,6 +111,14 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
           printer: slicerImport.result.printer,
           isEstimate: slicerImport.result.isEstimate,
           volumeCm3: slicerImport.result.volumeCm3,
+          layerHeight: slicerImport.result.layerHeight,
+          nozzleDiameter: slicerImport.result.nozzleDiameter,
+          wallLoops: slicerImport.result.wallLoops,
+          infillDensity: slicerImport.result.infillDensity,
+          plateCount: slicerImport.result.plateCount,
+          modelTitle: slicerImport.result.modelTitle,
+          designer: slicerImport.result.designer,
+          description: slicerImport.result.description,
         }
       : null,
   };
@@ -210,6 +224,43 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
     }
   };
 
+  const handleApplyParsedDescription = (payload: {
+    suggestedTitle?: string;
+    specs: DetectedPrintSpecs;
+    specsSummary: string;
+    rawDescription: string;
+  }) => {
+    onChangeForm((prev) => {
+      const nextNotesParts: string[] = [];
+      if (prev.notes.trim()) nextNotesParts.push(prev.notes.trim());
+      if (payload.specsSummary && !prev.notes.includes(payload.specsSummary)) {
+        nextNotesParts.push(payload.specsSummary);
+      } else if (!payload.specsSummary && payload.rawDescription && !prev.notes.trim()) {
+        nextNotesParts.push(payload.rawDescription.slice(0, 320));
+      }
+
+      const hasTime =
+        payload.specs.printHours !== undefined &&
+        (payload.specs.printHours > 0 || (payload.specs.printMinutes || 0) > 0);
+
+      return {
+        ...prev,
+        name: prev.name.trim() ? prev.name : payload.suggestedTitle || prev.name,
+        printHours: hasTime ? payload.specs.printHours! : prev.printHours,
+        printMinutes: hasTime ? payload.specs.printMinutes || 0 : prev.printMinutes,
+        notes: nextNotesParts.join('\n'),
+      };
+    });
+  };
+
+  const handleAddBomExtras = (extras: ProjectExtra[]) => {
+    onChangeForm((prev) => ({
+      ...prev,
+      extras: [...prev.extras, ...extras],
+    }));
+    onNotify(`${extras.length} item(ns) adicionado(s) em Hardware & Extras!`, 'success');
+  };
+
   const handleCopyQuote = async () => {
     const quote = buildWhatsAppQuote(projectInput, metrics, settings.printerName);
     try {
@@ -257,13 +308,29 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
           </div>
         )}
 
-        {/* Importador de Fatiador */}
+        {/* Importador de Fatiador + Link / Descrição / BOM / Bookmarklet */}
         <SlicerDropzone
           imported={slicerImport}
           onImported={onSlicerImported}
           onClear={onClearSlicer}
           onNotify={onNotify}
-        />
+        >
+          <ModelImportHelper
+            sourceUrl={form.sourceUrl}
+            inventoryEntries={inventoryEntries}
+            externalDescriptionText={importedDescriptionText}
+            onChangeSourceUrl={(url, suggestedTitle) =>
+              onChangeForm((prev) => ({
+                ...prev,
+                sourceUrl: url,
+                name: !prev.name.trim() && suggestedTitle ? suggestedTitle : prev.name,
+              }))
+            }
+            onApplyParsedDescription={handleApplyParsedDescription}
+            onAddBomExtras={handleAddBomExtras}
+            onNotify={onNotify}
+          />
+        </SlicerDropzone>
 
         {/* 1. Identificação do Projeto */}
         <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">

@@ -3,6 +3,7 @@ import {
   ArrowUpDown,
   Copy,
   Edit3,
+  ExternalLink,
   MessageSquareShare,
   Search,
   Trash2,
@@ -15,6 +16,7 @@ import {
   formatBRL,
   formatDuration,
 } from '../lib/calculations';
+import { getSourceSiteLabel } from '../lib/bomParser';
 
 interface ProjectsTabProps {
   projects: Project[];
@@ -219,6 +221,17 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                           <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-400">
                             Taxa {p.marketplaceFeePercent}%
                           </span>
+                        )}
+                        {p.sourceUrl && /^https?:\/\//i.test(p.sourceUrl) && (
+                          <a
+                            href={p.sourceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/25 transition"
+                          >
+                            <span>{getSourceSiteLabel(p.sourceUrl)}</span>
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
                         )}
                       </div>
                       <h4 className="text-base font-extrabold leading-snug text-slate-900 dark:text-white truncate">

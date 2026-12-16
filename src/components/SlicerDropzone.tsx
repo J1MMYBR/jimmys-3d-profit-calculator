@@ -13,6 +13,7 @@ interface SlicerDropzoneProps {
   onImported: (fileName: string, result: SlicerParseResult) => void;
   onClear: () => void;
   onNotify: (message: string, type: 'success' | 'error' | 'info') => void;
+  children?: React.ReactNode;
 }
 
 export const SlicerDropzone: React.FC<SlicerDropzoneProps> = ({
@@ -20,6 +21,7 @@ export const SlicerDropzone: React.FC<SlicerDropzoneProps> = ({
   onImported,
   onClear,
   onNotify,
+  children,
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -146,31 +148,73 @@ export const SlicerDropzone: React.FC<SlicerDropzoneProps> = ({
 
       {imported && (
         <div className="rounded-xl border border-blue-200 dark:border-blue-800/70 bg-blue-50/50 dark:bg-blue-950/30 p-3.5 space-y-2.5">
-          <div className="flex items-start justify-between gap-2">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100 break-all">
-                  {imported.fileName}
-                </span>
-                <span
-                  className={`px-2 py-0.5 text-[10px] font-bold rounded-full ${
-                    imported.result.isEstimate
-                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
-                      : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                  }`}
-                >
-                  {imported.result.isEstimate
-                    ? 'Estimativa automática (malha 3D)'
-                    : 'Dados exatos do fatiador'}
-                </span>
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              {imported.result.thumbnailDataUrl && (
+                <img
+                  src={imported.result.thumbnailDataUrl}
+                  alt="Prévia da mesa 3MF"
+                  className="w-16 h-16 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-slate-900 shrink-0"
+                />
+              )}
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100 break-all">
+                    {imported.result.modelTitle || imported.fileName}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 text-[10px] font-bold rounded-full ${
+                      imported.result.isEstimate
+                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                        : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                    }`}
+                  >
+                    {imported.result.isEstimate
+                      ? 'Estimativa automática (malha 3D)'
+                      : 'Dados exatos do fatiador'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                  {imported.result.slicer}
+                  {imported.result.designer ? ` • Autor: ${imported.result.designer}` : ''}
+                  {imported.result.printer ? ` • Impressora: ${imported.result.printer}` : ''}
+                  {` • Peso: ${imported.result.totalGrams}g • Tempo: ${hours}h ${minutes}m`}
+                  {imported.result.volumeCm3 ? ` • Volume: ${imported.result.volumeCm3} cm³` : ''}
+                </p>
+                {(imported.result.nozzleDiameter ||
+                  imported.result.layerHeight ||
+                  imported.result.wallLoops ||
+                  imported.result.infillDensity ||
+                  imported.result.plateCount) && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {imported.result.nozzleDiameter && (
+                      <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                        Bico {imported.result.nozzleDiameter}
+                      </span>
+                    )}
+                    {imported.result.layerHeight && (
+                      <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                        Camada {imported.result.layerHeight}
+                      </span>
+                    )}
+                    {imported.result.wallLoops && (
+                      <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                        {imported.result.wallLoops} paredes
+                      </span>
+                    )}
+                    {imported.result.infillDensity && (
+                      <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                        Infill {imported.result.infillDensity}
+                      </span>
+                    )}
+                    {imported.result.plateCount && (
+                      <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                        {imported.result.plateCount} mesa(s)
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
-              <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                {imported.result.slicer}
-                {imported.result.printer ? ` • Impressora: ${imported.result.printer}` : ''}
-                {imported.result.layerHeight ? ` • Camada: ${imported.result.layerHeight}` : ''}
-                {` • Peso: ${imported.result.totalGrams}g • Tempo: ${hours}h ${minutes}m`}
-                {imported.result.volumeCm3 ? ` • Volume: ${imported.result.volumeCm3} cm³` : ''}
-              </p>
             </div>
             <button
               type="button"
@@ -205,6 +249,8 @@ export const SlicerDropzone: React.FC<SlicerDropzoneProps> = ({
           )}
         </div>
       )}
+
+      {children}
     </div>
   );
 };

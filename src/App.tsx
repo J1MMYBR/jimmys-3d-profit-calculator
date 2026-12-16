@@ -24,6 +24,11 @@ import {
   getFinancialEntryUnitCost,
 } from './lib/calculations';
 import {
+  decodeBookmarkletPayload,
+  getSourceSiteLabel,
+  parseDescriptionAndBom,
+} from './lib/bomParser';
+import {
   exportStateAsJSON,
   loadState,
   loadTheme,
@@ -58,6 +63,7 @@ function createInitialForm(state: AppState): CalculatorFormState {
     qty: 1,
     status: 'Ideia',
     notes: '',
+    sourceUrl: '',
     filaments: [
       {
         filamentId: defaultFil.id,
@@ -96,6 +102,9 @@ export const App: React.FC = () => {
     createInitialForm(loadState())
   );
   const [slicerImport, setSlicerImport] = useState<SlicerImportState | null>(null);
+  const [importedDescriptionText, setImportedDescriptionText] = useState<string | null>(
+    null
+  );
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState>({
     open: false,
@@ -157,9 +166,62 @@ export const App: React.FC = () => {
     [editingProjectId, state.projects]
   );
 
+  // Capturar dados enviados pelo Bookmarklet via #import=... ou ?import=...
+  useEffect(() => {
+    const payload = decodeBookmarkletPayload(
+      window.location.hash,
+      window.location.search
+    );
+    if (!payload) return;
+
+    const desc = payload.description || '';
+    const parsedDesc = desc
+      ? parseDescriptionAndBom(desc, state.financialEntries)
+      : null;
+
+    const hours =
+      payload.printHours !== undefined
+        ? payload.printHours
+        : parsedDesc?.specs.printHours;
+    const minutes =
+      payload.printMinutes !== undefined
+        ? payload.printMinutes
+        : parsedDesc?.specs.printMinutes;
+
+    const noteParts: string[] = [];
+    if (parsedDesc?.specsSummary) noteParts.push(parsedDesc.specsSummary);
+    if (desc) noteParts.push(desc.slice(0, 360));
+
+    setForm((prev) => ({
+      ...prev,
+      name: payload.title || parsedDesc?.suggestedTitle || prev.name,
+      sourceUrl: payload.url || prev.sourceUrl,
+      printHours: hours !== undefined ? hours : prev.printHours,
+      printMinutes: minutes !== undefined ? minutes : prev.printMinutes,
+      notes: noteParts.join('\n') || prev.notes,
+    }));
+
+    if (desc) {
+      setImportedDescriptionText(desc);
+    }
+    setActiveTab('calculator');
+
+    // Limpar hash/query para evitar reimportar ao recarregar a página
+    window.history.replaceState(null, '', window.location.pathname);
+
+    const originLabel = payload.url ? getSourceSiteLabel(payload.url) : 'site externo';
+    notify(
+      `Modelo importado de ${originLabel}! Revise as peças detectadas e adicione o .3mf se desejar.`,
+      'success'
+    );
+    // Executa apenas na montagem inicial para ler o payload da URL
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleResetForm = useCallback(() => {
     setEditingProjectId(null);
     setSlicerImport(null);
+    setImportedDescriptionText(null);
     setForm(createInitialForm(state));
   }, [state]);
 
@@ -207,21 +269,40 @@ export const App: React.FC = () => {
             ];
 
       setForm((prev) => {
-        const cleanName = fileName
+        const cleanFileName = fileName
           .replace(/\.gcode\.3mf$/i, '')
           .replace(/\.(gcode|3mf|stl)$/i, '')
           .replace(/[_-]+/g, ' ')
           .trim();
 
+        const techParts: string[] = [];
+        if (result.nozzleDiameter) techParts.push(`Bico ${result.nozzleDiameter}`);
+        if (result.layerHeight) techParts.push(`Camada ${result.layerHeight}`);
+        if (result.wallLoops) techParts.push(`${result.wallLoops} paredes`);
+        if (result.infillDensity) techParts.push(`Infill ${result.infillDensity}`);
+        if (result.plateCount) techParts.push(`${result.plateCount} mesa(s)`);
+        if (result.designer) techParts.push(`Autor: ${result.designer}`);
+
+        const techLine = techParts.join(' • ');
+        let nextNotes = prev.notes;
+        if (techLine && !nextNotes.includes(techLine)) {
+          nextNotes = nextNotes ? `${nextNotes}\n${techLine}` : techLine;
+        }
+
         return {
           ...prev,
-          name: prev.name.trim() ? prev.name : cleanName,
+          name: prev.name.trim() ? prev.name : result.modelTitle || cleanFileName,
           printHours: hours,
           printMinutes: minutes,
           filaments: mappedFilaments,
           purgeGrams: result.purgeGrams || 0,
+          notes: nextNotes,
         };
       });
+
+      if (result.description) {
+        setImportedDescriptionText(result.description);
+      }
     },
     [matchCatalogFilament, state.filaments]
   );
@@ -240,6 +321,7 @@ export const App: React.FC = () => {
       qty: Math.max(1, Number(form.qty) || 1),
       status: form.status,
       notes: form.notes.trim(),
+      sourceUrl: form.sourceUrl.trim(),
       filaments: form.filaments,
       purgeGrams: Math.max(0, Number(form.purgeGrams) || 0),
       printHours: Math.max(0, Number(form.printHours) || 0),
@@ -263,6 +345,14 @@ export const App: React.FC = () => {
             printer: slicerImport.result.printer,
             isEstimate: slicerImport.result.isEstimate,
             volumeCm3: slicerImport.result.volumeCm3,
+            layerHeight: slicerImport.result.layerHeight,
+            nozzleDiameter: slicerImport.result.nozzleDiameter,
+            wallLoops: slicerImport.result.wallLoops,
+            infillDensity: slicerImport.result.infillDensity,
+            plateCount: slicerImport.result.plateCount,
+            modelTitle: slicerImport.result.modelTitle,
+            designer: slicerImport.result.designer,
+            description: slicerImport.result.description,
           }
         : null,
     };
@@ -290,6 +380,7 @@ export const App: React.FC = () => {
 
     setEditingProjectId(null);
     setSlicerImport(null);
+    setImportedDescriptionText(null);
     setForm(createInitialForm(state));
   };
 
@@ -298,12 +389,14 @@ export const App: React.FC = () => {
     if (!proj) return;
     setEditingProjectId(id);
     setSlicerImport(null);
+    setImportedDescriptionText(null);
     setForm({
       name: proj.name,
       category: proj.category,
       qty: proj.qty,
       status: proj.status,
       notes: proj.notes || '',
+      sourceUrl: proj.sourceUrl || '',
       filaments:
         proj.filaments.length > 0
           ? proj.filaments.map((f) => ({ ...f }))
@@ -641,6 +734,7 @@ export const App: React.FC = () => {
             inventoryEntries={inventoryEntries}
             settings={state.settings}
             slicerImport={slicerImport}
+            importedDescriptionText={importedDescriptionText}
             onChangeForm={setForm}
             onSlicerImported={handleSlicerImported}
             onClearSlicer={() => setSlicerImport(null)}

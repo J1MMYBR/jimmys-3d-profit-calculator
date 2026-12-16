@@ -238,6 +238,7 @@ export function normalizeState(raw: unknown): AppState {
     qty: Math.max(1, Number(p.qty) || 1),
     status: PROJECT_STATUSES.includes(p.status as ProjectStatus) ? (p.status as ProjectStatus) : 'Ideia',
     notes: p.notes || '',
+    sourceUrl: p.sourceUrl || '',
     filaments: Array.isArray(p.filaments) && p.filaments.length > 0
       ? p.filaments.map((pf) => ({
           filamentId: pf.filamentId || filaments[0].id,
