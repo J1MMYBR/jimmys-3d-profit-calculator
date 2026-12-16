@@ -1,8 +1,16 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { ArrowUp, Check, FolderOpen, Loader2, Wrench, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowUp,
+  Check,
+  FileText,
+  FolderOpen,
+  Loader2,
+  Wrench,
+  X,
+} from 'lucide-react';
 import type { FinancialEntry, ProjectExtra, SlicerParseResult } from '../types';
 import { parseSlicerFile } from '../lib/slicerParser';
-import { parseDescriptionAndBom } from '../lib/bomParser';
+import { parseDescriptionAndBom, type DetectedBomItem } from '../lib/bomParser';
 import { formatBRL } from '../lib/calculations';
 
 export interface SlicerImportState {
@@ -30,11 +38,21 @@ export const SlicerDropzone: React.FC<SlicerDropzoneProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [bomItems, setBomItems] = useState<DetectedBomItem[]>([]);
   const [addedBomDone, setAddedBomDone] = useState(false);
 
-  const detectedBom = useMemo(() => {
-    if (!imported?.result.description) return [];
-    return parseDescriptionAndBom(imported.result.description, inventoryEntries).bomItems;
+  useEffect(() => {
+    if (!imported?.result.description) {
+      setBomItems([]);
+      setAddedBomDone(false);
+      return;
+    }
+    const parsed = parseDescriptionAndBom(
+      imported.result.description,
+      inventoryEntries
+    );
+    setBomItems(parsed.bomItems);
+    setAddedBomDone(false);
   }, [imported, inventoryEntries]);
 
   const handleFile = async (file: File) => {
@@ -73,8 +91,12 @@ export const SlicerDropzone: React.FC<SlicerDropzoneProps> = ({
   };
 
   const handleQuickAddBom = () => {
-    if (detectedBom.length === 0) return;
-    const extras: ProjectExtra[] = detectedBom.map((item) => ({
+    const selected = bomItems.filter((item) => item.selected);
+    if (selected.length === 0) {
+      onNotify('Selecione pelo menos um item para adicionar.', 'info');
+      return;
+    }
+    const extras: ProjectExtra[] = selected.map((item) => ({
       name: item.name,
       value: Number((item.unitPrice * item.quantity).toFixed(2)),
     }));
@@ -268,26 +290,95 @@ export const SlicerDropzone: React.FC<SlicerDropzoneProps> = ({
             </div>
           )}
 
-          {/* Peças/BOM detectadas automaticamente dentro da descrição embutida do .3mf */}
-          {detectedBom.length > 0 && !addedBomDone && (
-            <div className="pt-2.5 border-t border-blue-200/70 dark:border-blue-900/60 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-200 min-w-0">
-                <Wrench className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
-                <span className="truncate">
-                  <strong>{detectedBom.length} peça(s)</strong> detectada(s) no .3mf:{' '}
-                  {detectedBom.map((b) => b.name).join(', ')}
-                </span>
+          {/* Descrição embutida no arquivo .3mf (incluindo "You will need:") */}
+          {imported.result.description && (
+            <div className="pt-2.5 border-t border-blue-200/70 dark:border-blue-900/60 space-y-1.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400">
+                <FileText className="w-3.5 h-3.5" />
+                <span>Descrição do Modelo (.3mf)</span>
               </div>
-              <button
-                type="button"
-                onClick={handleQuickAddBom}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white text-[11px] font-bold transition cursor-pointer shrink-0"
-              >
-                <Check className="w-3 h-3" />
-                <span>
-                  Adicionar em Hardware ({formatBRL(detectedBom.reduce((acc, b) => acc + b.unitPrice * b.quantity, 0))})
+              <div className="max-h-40 overflow-y-auto rounded-lg bg-white/80 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700/80 p-2.5 text-xs text-slate-700 dark:text-slate-200 whitespace-pre-line leading-relaxed">
+                {imported.result.description}
+              </div>
+            </div>
+          )}
+
+          {/* Peças/BOM detectadas automaticamente dentro da descrição embutida do .3mf */}
+          {bomItems.length > 0 && !addedBomDone && (
+            <div className="pt-2.5 border-t border-blue-200/70 dark:border-blue-900/60 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200">
+                  <Wrench className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
+                  Peças / Hardware detectadas no .3mf ({bomItems.length})
                 </span>
-              </button>
+                <button
+                  type="button"
+                  onClick={handleQuickAddBom}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition cursor-pointer shrink-0"
+                >
+                  <Check className="w-3 h-3" />
+                  <span>Adicionar em Hardware &amp; Extras</span>
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                {bomItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex flex-wrap sm:flex-nowrap items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={item.selected}
+                      onChange={(e) =>
+                        setBomItems((prev) =>
+                          prev.map((it) =>
+                            it.id === item.id ? { ...it, selected: e.target.checked } : it
+                          )
+                        )
+                      }
+                      aria-label={`Selecionar ${item.name}`}
+                      className="rounded border-slate-300 dark:border-slate-600 text-cyan-600"
+                    />
+                    <div className="flex-1 min-w-[140px]">
+                      <span className="font-bold text-slate-800 dark:text-slate-100">
+                        {item.name}
+                      </span>
+                      {item.matchedStockName && (
+                        <span className="block text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                          Estoque: {item.matchedStockName} ({formatBRL(item.unitPrice)}/un)
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 tabular-nums">
+                      <span className="text-[11px] text-slate-400">R$/un:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.1}
+                        value={item.unitPrice || ''}
+                        placeholder="0,00"
+                        onChange={(e) =>
+                          setBomItems((prev) =>
+                            prev.map((it) =>
+                              it.id === item.id
+                                ? {
+                                    ...it,
+                                    unitPrice: Math.max(0, Number(e.target.value) || 0),
+                                  }
+                                : it
+                            )
+                          )
+                        }
+                        className="w-20 px-2 py-1 rounded-md bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                      />
+                      <span className="text-[11px] font-bold text-cyan-600 dark:text-cyan-400 min-w-[64px] text-right">
+                        = {formatBRL(item.unitPrice * item.quantity)}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>

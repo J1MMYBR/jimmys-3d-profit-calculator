@@ -475,6 +475,12 @@ export const App: React.FC = () => {
         if (techLine && !nextNotes.includes(techLine)) {
           nextNotes = nextNotes ? `${nextNotes}\n${techLine}` : techLine;
         }
+        if (result.description) {
+          const descSnippet = result.description.trim();
+          if (descSnippet && !nextNotes.includes(descSnippet.slice(0, 60))) {
+            nextNotes = nextNotes ? `${nextNotes}\n\n${descSnippet}` : descSnippet;
+          }
+        }
 
         return {
           ...prev,
