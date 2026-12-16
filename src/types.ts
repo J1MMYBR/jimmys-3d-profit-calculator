@@ -160,7 +160,19 @@ export interface AppState {
   filaments: CatalogFilament[];
   projects: Project[];
   financialEntries: FinancialEntry[];
+  updatedAt?: string;
 }
+
+export interface GistSyncConfig {
+  token: string;
+  gistId: string;
+  autoSync: boolean;
+  lastSyncedAt?: string;
+  lastRemoteUpdatedAt?: string;
+  gistUrl?: string;
+}
+
+export type SyncStatus = 'disconnected' | 'idle' | 'syncing' | 'synced' | 'conflict' | 'error';
 
 export interface ProjectMetrics {
   qty: number;

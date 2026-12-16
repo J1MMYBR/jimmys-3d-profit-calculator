@@ -322,5 +322,14 @@ export function normalizeState(raw: unknown): AppState {
       }))
     : [];
 
-  return { settings, filaments, projects, financialEntries };
+  return {
+    settings,
+    filaments,
+    projects,
+    financialEntries,
+    updatedAt:
+      typeof candidate.updatedAt === 'string' && candidate.updatedAt
+        ? candidate.updatedAt
+        : undefined,
+  };
 }

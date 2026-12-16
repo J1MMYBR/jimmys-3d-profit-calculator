@@ -1,29 +1,62 @@
 import React, { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import type { CatalogFilament, PaymentType, PrinterSettings } from '../types';
+import type {
+  CatalogFilament,
+  GistSyncConfig,
+  PaymentType,
+  PrinterSettings,
+  SyncStatus,
+} from '../types';
 import {
   formatBRL,
   getAmortizationPerHour,
   getPrinterTotalValue,
 } from '../lib/calculations';
+import {
+  CloudSyncCard,
+  type GistConflictInfo,
+  type StorageStatsInfo,
+} from './CloudSyncCard';
 
 interface SettingsTabProps {
   settings: PrinterSettings;
   filaments: CatalogFilament[];
+  gistConfig: GistSyncConfig;
+  syncStatus: SyncStatus;
+  syncError: string | null;
+  gistConflict: GistConflictInfo | null;
+  storageStats: StorageStatsInfo;
   onUpdateSettings: (patch: Partial<PrinterSettings>) => void;
   onAddFilament: (name: string, pricePerKg: number, color: string) => void;
   onUpdateFilament: (id: string, patch: Partial<CatalogFilament>) => void;
   onRemoveFilament: (id: string) => void;
+  onUpdateGistConfig: (patch: Partial<GistSyncConfig>) => void;
+  onGistPush: (force?: boolean) => void;
+  onGistPull: () => void;
+  onGistFindExisting: () => void;
+  onGistDisconnect: () => void;
+  onGistResolveUseRemote: () => void;
   onNotify: (message: string, type: 'success' | 'error' | 'info') => void;
 }
 
 export const SettingsTab: React.FC<SettingsTabProps> = ({
   settings,
   filaments,
+  gistConfig,
+  syncStatus,
+  syncError,
+  gistConflict,
+  storageStats,
   onUpdateSettings,
   onAddFilament,
   onUpdateFilament,
   onRemoveFilament,
+  onUpdateGistConfig,
+  onGistPush,
+  onGistPull,
+  onGistFindExisting,
+  onGistDisconnect,
+  onGistResolveUseRemote,
   onNotify,
 }) => {
   const [newName, setNewName] = useState('');
@@ -444,6 +477,21 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           </div>
         </form>
       </div>
+
+      {/* Sincronização na Nuvem (GitHub Gist Privado) & IndexedDB */}
+      <CloudSyncCard
+        config={gistConfig}
+        syncStatus={syncStatus}
+        syncError={syncError}
+        conflict={gistConflict}
+        storageStats={storageStats}
+        onUpdateConfig={onUpdateGistConfig}
+        onPush={onGistPush}
+        onPull={onGistPull}
+        onFindExisting={onGistFindExisting}
+        onDisconnect={onGistDisconnect}
+        onResolveUseRemote={onGistResolveUseRemote}
+      />
     </section>
   );
 };

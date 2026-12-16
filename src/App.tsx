@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Calculator,
@@ -11,11 +11,13 @@ import type {
   AppState,
   CatalogFilament,
   FinancialEntry,
+  GistSyncConfig,
   PrinterSettings,
   Project,
   ProjectOrder,
   ProjectStatus,
   SlicerParseResult,
+  SyncStatus,
   ToastItem,
 } from './types';
 import { getDefaultState } from './lib/defaults';
@@ -26,13 +28,23 @@ import {
 } from './lib/calculations';
 import { compressThumbnailDataUrl } from './lib/imageUtils';
 import {
+  clearGistConfig,
+  estimateStateSizeKB,
   exportStateAsJSON,
+  loadGistConfig,
   loadState,
+  loadStateAsync,
   loadTheme,
   parseImportedJSON,
-  persistState,
+  persistGistConfig,
+  persistStateAsync,
   persistTheme,
 } from './lib/storage';
+import {
+  findExistingCalculatorGist,
+  pullStateFromGist,
+  pushStateToGist,
+} from './lib/gistSync';
 import { Header } from './components/Header';
 import { Dashboard } from './components/Dashboard';
 import {
@@ -100,6 +112,29 @@ export const App: React.FC = () => {
   );
   const [slicerImport, setSlicerImport] = useState<SlicerImportState | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [storageBackend, setStorageBackend] = useState<'indexeddb' | 'localstorage'>(
+    'localstorage'
+  );
+  const [gistConfig, setGistConfig] = useState<GistSyncConfig>(() => loadGistConfig());
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(() => {
+    const cfg = loadGistConfig();
+    if (!cfg.token) return 'disconnected';
+    return cfg.lastSyncedAt ? 'synced' : 'idle';
+  });
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [gistConflict, setGistConflict] = useState<{
+    remoteUpdatedAt: string;
+    remoteState: AppState;
+    gistUrl: string;
+  } | null>(null);
+
+  const hydratedRef = useRef(false);
+  const skipNextAutoSyncRef = useRef(true);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const gistConfigRef = useRef(gistConfig);
+  gistConfigRef.current = gistConfig;
+
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState>({
     open: false,
     title: '',
@@ -126,13 +161,224 @@ export const App: React.FC = () => {
     persistTheme(theme);
   }, [theme]);
 
-  // Persistir estado no localStorage
+  // Hidratar estado completo do IndexedDB ao abrir o site
   useEffect(() => {
-    const ok = persistState(state);
-    if (!ok) {
-      notify('Erro ao salvar dados no navegador.', 'error');
-    }
+    let active = true;
+    void loadStateAsync().then(({ state: loaded, backend }) => {
+      if (!active) return;
+      setStorageBackend(backend);
+      skipNextAutoSyncRef.current = true;
+      setState(loaded);
+      hydratedRef.current = true;
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persistir estado no IndexedDB (principal) + localStorage (fallback leve)
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    const stamped: AppState = {
+      ...state,
+      updatedAt: new Date().toISOString(),
+    };
+    void persistStateAsync(stamped).then((ok) => {
+      if (!ok) {
+        notify('Erro ao salvar dados no navegador.', 'error');
+      }
+    });
   }, [state, notify]);
+
+  // Persistir configuração local do Gist (nunca vai para o JSON exportado nem para o Gist)
+  useEffect(() => {
+    persistGistConfig(gistConfig);
+  }, [gistConfig]);
+
+  const storageStats = useMemo(() => {
+    const sizes = estimateStateSizeKB(state);
+    return {
+      backend: storageBackend,
+      ...sizes,
+    };
+  }, [state, storageBackend]);
+
+  const handleGistPush = useCallback(
+    async (force: boolean = false) => {
+      const cfg = gistConfigRef.current;
+      if (!cfg.token.trim()) {
+        notify('Configure seu token do GitHub na aba Configurações.', 'info');
+        setActiveTab('settings');
+        return;
+      }
+      setSyncStatus('syncing');
+      setSyncError(null);
+      try {
+        const result = await pushStateToGist(cfg, stateRef.current, { force });
+        if (result.status === 'conflict') {
+          setSyncStatus('conflict');
+          setGistConflict({
+            remoteUpdatedAt: result.remoteUpdatedAt,
+            remoteState: result.remoteState,
+            gistUrl: result.gistUrl,
+          });
+          notify(
+            'Existe uma versão mais recente na nuvem! Resolva o conflito em Configurações.',
+            'info'
+          );
+          return;
+        }
+        setGistConflict(null);
+        setSyncStatus('synced');
+        setGistConfig((prev) => ({
+          ...prev,
+          gistId: result.gistId,
+          gistUrl: result.gistUrl,
+          lastSyncedAt: result.updatedAt,
+          lastRemoteUpdatedAt: result.updatedAt,
+        }));
+        notify(
+          result.created
+            ? 'Gist privado criado e dados enviados para a nuvem!'
+            : 'Dados sincronizados com o GitHub Gist privado!',
+          'success'
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao sincronizar com o GitHub.';
+        setSyncStatus('error');
+        setSyncError(msg);
+        notify(msg, 'error');
+      }
+    },
+    [notify]
+  );
+
+  const handleGistPull = useCallback(async () => {
+    const cfg = gistConfigRef.current;
+    if (!cfg.token.trim() || !cfg.gistId.trim()) {
+      notify('Informe o token e o Gist ID (ou clique em Buscar Gist Existente).', 'error');
+      return;
+    }
+    setSyncStatus('syncing');
+    setSyncError(null);
+    try {
+      const res = await pullStateFromGist(cfg);
+      skipNextAutoSyncRef.current = true;
+      setState(res.state);
+      setEditingProjectId(null);
+      setSlicerImport(null);
+      setForm(createInitialForm(res.state));
+      setGistConflict(null);
+      setSyncStatus('synced');
+      setGistConfig((prev) => ({
+        ...prev,
+        gistUrl: res.gistUrl,
+        lastSyncedAt: new Date().toISOString(),
+        lastRemoteUpdatedAt: res.updatedAt,
+      }));
+      notify('Dados restaurados da nuvem (GitHub Gist) com sucesso!', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao baixar dados do Gist.';
+      setSyncStatus('error');
+      setSyncError(msg);
+      notify(msg, 'error');
+    }
+  }, [notify]);
+
+  const handleGistFindExisting = useCallback(async () => {
+    const cfg = gistConfigRef.current;
+    if (!cfg.token.trim()) {
+      notify('Cole seu token do GitHub primeiro.', 'error');
+      return;
+    }
+    setSyncStatus('syncing');
+    setSyncError(null);
+    try {
+      const found = await findExistingCalculatorGist(cfg.token);
+      if (!found) {
+        setSyncStatus('idle');
+        notify(
+          'Nenhum Gist existente encontrado. Clique em "Criar Gist & Enviar" para criar o primeiro.',
+          'info'
+        );
+        return;
+      }
+      setGistConfig((prev) => ({
+        ...prev,
+        gistId: found.gistId,
+        gistUrl: found.gistUrl,
+      }));
+      setSyncStatus('idle');
+      notify(
+        'Gist privado encontrado! Clique em "Baixar da Nuvem" para trazer seus dados.',
+        'success'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao buscar Gist no GitHub.';
+      setSyncStatus('error');
+      setSyncError(msg);
+      notify(msg, 'error');
+    }
+  }, [notify]);
+
+  const handleGistDisconnect = useCallback(() => {
+    clearGistConfig();
+    setGistConfig({ token: '', gistId: '', autoSync: false });
+    setGistConflict(null);
+    setSyncError(null);
+    setSyncStatus('disconnected');
+    notify('Sincronização com GitHub Gist desconectada deste navegador.', 'info');
+  }, [notify]);
+
+  const handleGistResolveUseRemote = useCallback(() => {
+    if (!gistConflict) return;
+    skipNextAutoSyncRef.current = true;
+    setState(gistConflict.remoteState);
+    setEditingProjectId(null);
+    setSlicerImport(null);
+    setForm(createInitialForm(gistConflict.remoteState));
+    setGistConfig((prev) => ({
+      ...prev,
+      gistUrl: gistConflict.gistUrl,
+      lastSyncedAt: new Date().toISOString(),
+      lastRemoteUpdatedAt: gistConflict.remoteUpdatedAt,
+    }));
+    setGistConflict(null);
+    setSyncStatus('synced');
+    notify('Versão mais recente da nuvem aplicada!', 'success');
+  }, [gistConflict, notify]);
+
+  const handleHeaderSyncClick = useCallback(() => {
+    if (!gistConfigRef.current.token.trim() || syncStatus === 'conflict') {
+      setActiveTab('settings');
+      window.setTimeout(() => {
+        document
+          .getElementById('cloud-sync-section')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+      return;
+    }
+    void handleGistPush(false);
+  }, [handleGistPush, syncStatus]);
+
+  // Auto-sync debounced (3s após alterações) quando ativado pelo usuário
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    if (skipNextAutoSyncRef.current) {
+      skipNextAutoSyncRef.current = false;
+      return;
+    }
+    if (!gistConfig.autoSync || !gistConfig.token.trim() || !gistConfig.gistId.trim()) {
+      return;
+    }
+    if (syncStatus === 'conflict') return;
+
+    const timer = window.setTimeout(() => {
+      void handleGistPush(false);
+    }, 3000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state]);
 
   const dashboardSummary = useMemo(
     () => calculateDashboardSummary(state),
@@ -680,6 +926,8 @@ export const App: React.FC = () => {
       <Header
         printerName={state.settings.printerName}
         theme={theme}
+        syncStatus={syncStatus}
+        onSyncButtonClick={handleHeaderSyncClick}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onExportJSON={handleExportJSON}
         onImportJSON={(file) => void handleImportJSON(file)}
@@ -783,10 +1031,36 @@ export const App: React.FC = () => {
           <SettingsTab
             settings={state.settings}
             filaments={state.filaments}
+            gistConfig={gistConfig}
+            syncStatus={syncStatus}
+            syncError={syncError}
+            gistConflict={
+              gistConflict
+                ? {
+                    remoteUpdatedAt: gistConflict.remoteUpdatedAt,
+                    gistUrl: gistConflict.gistUrl,
+                  }
+                : null
+            }
+            storageStats={storageStats}
             onUpdateSettings={handleUpdateSettings}
             onAddFilament={handleAddFilament}
             onUpdateFilament={handleUpdateFilament}
             onRemoveFilament={handleRemoveFilament}
+            onUpdateGistConfig={(patch) => {
+              setGistConfig((prev) => {
+                const next = { ...prev, ...patch };
+                if (!next.token.trim()) setSyncStatus('disconnected');
+                else if (syncStatus === 'disconnected') setSyncStatus('idle');
+                return next;
+              });
+              setSyncError(null);
+            }}
+            onGistPush={(force) => void handleGistPush(force)}
+            onGistPull={() => void handleGistPull()}
+            onGistFindExisting={() => void handleGistFindExisting()}
+            onGistDisconnect={handleGistDisconnect}
+            onGistResolveUseRemote={handleGistResolveUseRemote}
             onNotify={notify}
           />
         )}
