@@ -189,8 +189,46 @@ export const App: React.FC = () => {
         : parsedDesc?.specs.printMinutes;
 
     const noteParts: string[] = [];
+    if (payload.profileTitle) noteParts.push(`Perfil: ${payload.profileTitle}`);
     if (parsedDesc?.specsSummary) noteParts.push(parsedDesc.specsSummary);
-    if (desc) noteParts.push(desc.slice(0, 360));
+    if (desc) noteParts.push(desc.slice(0, 500));
+
+    // Filamentos ou peso total vindos do perfil do MakerWorld
+    const findCatalogFil = (typeStr?: string) => {
+      const norm = (typeStr || 'PLA').toUpperCase();
+      return (
+        state.filaments.find(
+          (f) =>
+            (f.type && f.type.toUpperCase() === norm) ||
+            f.name.toUpperCase().includes(norm)
+        ) || state.filaments[0]
+      );
+    };
+
+    let nextFilaments: CalculatorFormState['filaments'] | null = null;
+    if (payload.filaments && payload.filaments.length > 0) {
+      nextFilaments = payload.filaments.map((f) => {
+        const matched = findCatalogFil(f.type);
+        return {
+          filamentId: matched ? matched.id : 'custom',
+          name: matched ? matched.name : f.type || 'PLA',
+          pricePerKg: matched ? matched.pricePerKg : 110,
+          grams: f.grams,
+          color: f.color || matched?.color || '#6366f1',
+        };
+      });
+    } else if (payload.weightGrams && payload.weightGrams > 0) {
+      const defFil = state.filaments[0];
+      nextFilaments = [
+        {
+          filamentId: defFil ? defFil.id : 'custom',
+          name: defFil ? defFil.name : 'PLA',
+          pricePerKg: defFil ? defFil.pricePerKg : 110,
+          grams: payload.weightGrams,
+          color: defFil?.color || '#6366f1',
+        },
+      ];
+    }
 
     setForm((prev) => ({
       ...prev,
@@ -198,6 +236,7 @@ export const App: React.FC = () => {
       sourceUrl: payload.url || prev.sourceUrl,
       printHours: hours !== undefined ? hours : prev.printHours,
       printMinutes: minutes !== undefined ? minutes : prev.printMinutes,
+      filaments: nextFilaments || prev.filaments,
       notes: noteParts.join('\n') || prev.notes,
     }));
 
@@ -210,8 +249,12 @@ export const App: React.FC = () => {
     window.history.replaceState(null, '', window.location.pathname);
 
     const originLabel = payload.url ? getSourceSiteLabel(payload.url) : 'site externo';
+    const extrasInfo: string[] = [];
+    if (payload.weightGrams) extrasInfo.push(`${payload.weightGrams}g`);
+    if (hours !== undefined) extrasInfo.push(`${hours}h ${minutes || 0}m`);
+    if (parsedDesc?.bomItems.length) extrasInfo.push(`${parsedDesc.bomItems.length} peça(s) BOM`);
     notify(
-      `Modelo importado de ${originLabel}! Revise as peças detectadas e adicione o .3mf se desejar.`,
+      `Modelo importado de ${originLabel}${extrasInfo.length ? ` (${extrasInfo.join(' • ')})` : ''}!`,
       'success'
     );
     // Executa apenas na montagem inicial para ler o payload da URL

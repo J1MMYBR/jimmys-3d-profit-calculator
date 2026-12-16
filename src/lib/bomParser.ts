@@ -28,12 +28,21 @@ export interface DescriptionParseResult {
   bomItems: DetectedBomItem[];
 }
 
+export interface BookmarkletFilament {
+  type?: string;
+  color?: string;
+  grams: number;
+}
+
 export interface BookmarkletImportPayload {
   title?: string;
   url?: string;
   description?: string;
+  profileTitle?: string;
   printHours?: number;
   printMinutes?: number;
+  weightGrams?: number;
+  filaments?: BookmarkletFilament[];
 }
 
 /**
@@ -295,12 +304,90 @@ export function parseDescriptionAndBom(
 }
 
 /**
- * Monta o código JS de um Bookmarklet que lê Título, Descrição, Link e Tempo
- * direto da página aberta do MakerWorld / Printables / Thingiverse e envia para esta calculadora.
+ * Monta o código JS de um Bookmarklet que lê Título, Descrição, Perfil, Peso (g),
+ * Tempo e Filamentos direto do __NEXT_DATA__ do MakerWorld (com fallback DOM para
+ * Printables, Thingiverse e outros sites) e abre esta calculadora já preenchida.
  */
 export function buildBookmarkletCode(appBaseUrl: string): string {
   const cleanBase = appBaseUrl.split('#')[0].split('?')[0];
-  const fnBody = `(function(){try{var u=location.href;var h1=document.querySelector('h1');var t=(h1&&h1.innerText.trim())||(document.querySelector('meta[property="og:title"]')&&document.querySelector('meta[property="og:title"]').content)||document.title||'';t=t.replace(/\\s*[-|]\\s*(MakerWorld|Printables|Thingiverse).*$/i,'').trim();var desc='';var sels=['.rich_text_show','[class*="description"]','[class*="Description"]','article','main'];for(var i=0;i<sels.length;i++){var el=document.querySelector(sels[i]);if(el&&el.innerText&&el.innerText.trim().length>20){desc=el.innerText.trim();break;}}if(!desc){var md=document.querySelector('meta[name="description"]');desc=(md&&md.content)||'';}desc=desc.slice(0,1800);var bodyText=document.body?document.body.innerText:'';var ph=0,pm=0;var hm=bodyText.match(/(\\d+)\\s*h\\s*(\\d+)\\s*m/i);if(hm){ph=+hm[1];pm=+hm[2];}else{var dh=bodyText.match(/(\\d+[.,]\\d+)\\s*h\\b/i);if(dh){var tm=Math.round(parseFloat(dh[1].replace(',','.'))*60);ph=Math.floor(tm/60);pm=tm%60;}}var payload={title:t,url:u,description:desc,printHours:ph||undefined,printMinutes:pm||undefined};var b64=btoa(unescape(encodeURIComponent(JSON.stringify(payload))));window.open(${JSON.stringify(cleanBase)}+'#import='+encodeURIComponent(b64),'_blank');}catch(e){alert('Erro ao capturar dados: '+e.message);}})();`;
+  const fnBody = `(function(){try{
+var u=location.href,t='',desc='',pt='',ph=0,pm=0,wg=0,fils=[];
+function h2t(h){if(!h)return'';var d=document.createElement('div');d.innerHTML=String(h).replace(/<\\s*br\\s*\\/?>/gi,'\\n').replace(/<\\s*\\/p\\s*>/gi,'\\n').replace(/<\\s*li\\b[^>]*>/gi,'\\n- ');return(d.innerText||d.textContent||'').replace(/\\n{3,}/g,'\\n\\n').trim();}
+var nd=window.__NEXT_DATA__;
+if(!nd){var s=document.getElementById('__NEXT_DATA__');if(s&&s.textContent){try{nd=JSON.parse(s.textContent);}catch(e){}}}
+if(nd){
+  var found=null,seen=[];
+  (function walk(o,d){
+    if(!o||typeof o!=='object'||d>7||found)return;
+    if(seen.indexOf(o)!==-1)return;seen.push(o);
+    if(typeof o.title==='string'&&o.title.length>1&&(typeof o.summary==='string'||Array.isArray(o.instances))){found=o;return;}
+    for(var k in o){if(Object.prototype.hasOwnProperty.call(o,k))walk(o[k],d+1);}
+  })(nd,0);
+  if(found){
+    if(found.title)t=found.title.trim();
+    if(found.summary)desc=h2t(found.summary);
+    if(Array.isArray(found.instances)&&found.instances.length){
+      var pidM=location.hash.match(/profileId-(\\d+)/i);
+      var pid=pidM?pidM[1]:'';
+      var inst=(pid&&found.instances.find(function(x){return String(x.id)===pid;}))||found.instances[0];
+      if(inst){
+        if(inst.title)pt=String(inst.title).trim();
+        var pred=Number(inst.prediction||inst.extExtension&&inst.extExtension.prediction||0);
+        if(pred>0){var tm=Math.round(pred/60);ph=Math.floor(tm/60);pm=tm%60;}
+        var w=Number(inst.weight||inst.extExtension&&inst.extExtension.weight||0);
+        if(w>0)wg=Math.round(w*10)/10;
+        var pls=inst.plates||(inst.extExtension&&inst.extExtension.plates);
+        if(Array.isArray(pls)){
+          var fmap={};
+          pls.forEach(function(pl){
+            (pl.filaments||[]).forEach(function(f){
+              var fg=Number(f.usedG||f.used_g||0);
+              if(fg>0){var key=(f.type||'PLA')+'|'+(f.color||'');fmap[key]=(fmap[key]||0)+fg;}
+            });
+          });
+          for(var fk in fmap){var parts=fk.split('|');fils.push({type:parts[0],color:parts[1],grams:Math.round(fmap[fk]*10)/10});}
+        }
+        if(!wg&&fils.length){wg=Math.round(fils.reduce(function(a,b){return a+b.grams;},0)*10)/10;}
+        if(inst.summary&&!desc)desc=h2t(inst.summary);
+      }
+    }
+  }
+}
+if(!t){
+  var h1=document.querySelector('h1');
+  t=(h1&&h1.innerText.trim())||(document.querySelector('meta[property="og:title"]')&&document.querySelector('meta[property="og:title"]').content)||document.title||'';
+  t=t.replace(/\\s*[-|]\\s*(MakerWorld|Printables|Thingiverse).*$/i,'').trim();
+}
+if(!desc){
+  var hs=document.querySelectorAll('h1,h2,h3,h4,div,span');
+  for(var j=0;j<hs.length;j++){
+    var el=hs[j];
+    if(el.children.length===0&&/^description$/i.test((el.innerText||'').trim())&&el.parentElement){
+      var txt=(el.parentElement.innerText||'').replace(/^description\\s*/i,'').trim();
+      if(txt.length>20){desc=txt;break;}
+    }
+  }
+}
+if(!desc){
+  var sels=['.rich_text_show','.rich-text','[class*="richText"]','[class*="rich_text"]','[data-testid*="description"]','[class*="description"]','[class*="Description"]','article'];
+  for(var i=0;i<sels.length;i++){
+    var e2=document.querySelector(sels[i]);
+    if(e2&&e2.innerText&&e2.innerText.trim().length>25){desc=e2.innerText.trim();break;}
+  }
+}
+if(!desc){var md=document.querySelector('meta[name="description"]');desc=(md&&md.content)||'';}
+desc=desc.slice(0,2200);
+if(!ph&&!pm){
+  var bt=document.body?document.body.innerText:'';
+  var hm=bt.match(/(\\d+)\\s*h\\s*(\\d+)\\s*m/i);
+  if(hm){ph=+hm[1];pm=+hm[2];}
+  else{var dh=bt.match(/(\\d+[.,]\\d+)\\s*h\\b/i);if(dh){var tm2=Math.round(parseFloat(dh[1].replace(',','.'))*60);ph=Math.floor(tm2/60);pm=tm2%60;}}
+}
+var payload={title:t,url:u,description:desc||undefined,profileTitle:pt||undefined,printHours:ph||undefined,printMinutes:pm||undefined,weightGrams:wg||undefined,filaments:fils.length?fils:undefined};
+var b64=btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
+window.open(${JSON.stringify(cleanBase)}+'#import='+encodeURIComponent(b64),'_blank');
+}catch(e){alert('Erro ao capturar dados: '+e.message);}})();`
+    .replace(/\n\s*/g, '');
   return `javascript:${fnBody}`;
 }
 
@@ -325,11 +412,23 @@ export function decodeBookmarkletPayload(
     const jsonStr = decodeURIComponent(escape(atob(raw)));
     const parsed = JSON.parse(jsonStr) as BookmarkletImportPayload;
     if (!parsed || typeof parsed !== 'object') return null;
+    const filaments = Array.isArray(parsed.filaments)
+      ? parsed.filaments
+          .filter((f) => f && typeof f.grams === 'number' && f.grams > 0)
+          .map((f) => ({
+            type: typeof f.type === 'string' ? f.type : 'PLA',
+            color: typeof f.color === 'string' ? f.color : '',
+            grams: Number(f.grams),
+          }))
+      : undefined;
+
     return {
       title: typeof parsed.title === 'string' ? parsed.title.trim() : undefined,
       url: typeof parsed.url === 'string' ? parsed.url.trim() : undefined,
       description:
         typeof parsed.description === 'string' ? parsed.description.trim() : undefined,
+      profileTitle:
+        typeof parsed.profileTitle === 'string' ? parsed.profileTitle.trim() : undefined,
       printHours:
         typeof parsed.printHours === 'number' && parsed.printHours >= 0
           ? parsed.printHours
@@ -338,6 +437,11 @@ export function decodeBookmarkletPayload(
         typeof parsed.printMinutes === 'number' && parsed.printMinutes >= 0
           ? parsed.printMinutes
           : undefined,
+      weightGrams:
+        typeof parsed.weightGrams === 'number' && parsed.weightGrams > 0
+          ? parsed.weightGrams
+          : undefined,
+      filaments: filaments && filaments.length > 0 ? filaments : undefined,
     };
   } catch {
     return null;

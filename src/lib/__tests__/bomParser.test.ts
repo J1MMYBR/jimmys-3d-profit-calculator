@@ -83,17 +83,22 @@ You will need:
     expect(res.bomItems[2].name).toContain('nail');
   });
 
-  it('builds a valid bookmarklet and decodes UTF-8 base64 payloads', () => {
+  it('builds a syntactically valid bookmarklet and decodes UTF-8 base64 payloads', () => {
     const code = buildBookmarkletCode('https://j1mmybr.github.io/jimmys-3d-profit-calculator/');
     expect(code.startsWith('javascript:')).toBe(true);
     expect(code).toContain('j1mmybr.github.io/jimmys-3d-profit-calculator/');
+    // Valida sintaxe JS do bookmarklet gerado
+    expect(() => new Function(code.replace(/^javascript:/, ''))).not.toThrow();
 
     const payload = {
       title: 'Peça Café & Ação',
       url: 'https://makerworld.com/en/models/573679-airsoft-speedloader-m4-ar15',
       description: 'You need:\n2 m3x10mm',
+      profileTitle: '0.2mm layer, 2 walls, 15% infill',
       printHours: 5,
       printMinutes: 54,
+      weightGrams: 48.5,
+      filaments: [{ type: 'PLA', color: '#4B5320', grams: 48.5 }],
     };
     const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
     const decoded = decodeBookmarkletPayload(`#import=${encodeURIComponent(b64)}`);

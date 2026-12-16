@@ -70,16 +70,14 @@ export const ModelImportHelper: React.FC<ModelImportHelperProps> = ({
     }
   }, [bookmarkletCode, showBookmarklet]);
 
-  // Quando o Bookmarklet ou um .3mf trouxer descrição externa, analisa automaticamente
+  // Quando o Bookmarklet ou um .3mf trouxer descrição externa, analisa e abre o painel automaticamente
   useEffect(() => {
     if (!externalDescriptionText || !externalDescriptionText.trim()) return;
     setRawDescription(externalDescriptionText);
     const parsed = parseDescriptionAndBom(externalDescriptionText, inventoryEntries);
     setDetectedItems(parsed.bomItems);
     setDetectedSpecsSummary(parsed.specsSummary);
-    if (parsed.bomItems.length > 0) {
-      setShowBomPanel(true);
-    }
+    setShowBomPanel(true);
   }, [externalDescriptionText, inventoryEntries]);
 
   const handleUrlChange = (val: string) => {
