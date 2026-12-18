@@ -66,6 +66,9 @@ function createInitialForm(state: AppState): CalculatorFormState {
     pricePerKg: 110,
     color: '#6366f1',
   };
+  const channels = state.settings.salesChannels ?? [];
+  const defaultChannel =
+    channels.find((c) => c.id === state.settings.defaultSalesChannelId) ?? channels[0];
   return {
     name: '',
     category: 'Impressão Pura / Decoração',
@@ -89,7 +92,9 @@ function createInitialForm(state: AppState): CalculatorFormState {
     laborMinutes: 20,
     extras: [],
     marginPercent: 100,
-    marketplaceFeePercent: state.settings.defaultMarketplaceFee ?? 0,
+    marketplaceFeePercent: defaultChannel?.feePercent ?? 0,
+    marketplaceFixedFee: defaultChannel?.fixedFee ?? 0,
+    taxPercent: state.settings.taxPercent ?? 0,
     finalPriceOverride: '',
   };
 }
@@ -533,6 +538,8 @@ export const App: React.FC = () => {
         0,
         Math.min(90, Number(form.marketplaceFeePercent) || 0)
       ),
+      marketplaceFixedFee: Math.max(0, Number(form.marketplaceFixedFee) || 0),
+      taxPercent: Math.max(0, Math.min(50, Number(form.taxPercent) || 0)),
       finalPriceOverride:
         form.finalPriceOverride !== '' && Number(form.finalPriceOverride) > 0
           ? Number(form.finalPriceOverride)
@@ -606,6 +613,8 @@ export const App: React.FC = () => {
       extras: proj.extras ? proj.extras.map((e) => ({ ...e })) : [],
       marginPercent: proj.marginPercent ?? 100,
       marketplaceFeePercent: proj.marketplaceFeePercent ?? 0,
+      marketplaceFixedFee: proj.marketplaceFixedFee ?? 0,
+      taxPercent: proj.taxPercent ?? 0,
       finalPriceOverride:
         proj.finalPriceOverride !== null && proj.finalPriceOverride !== undefined
           ? String(proj.finalPriceOverride)

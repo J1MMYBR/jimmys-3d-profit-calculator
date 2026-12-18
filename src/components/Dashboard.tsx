@@ -69,6 +69,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ summary, settings }) => {
             {summary.totalMarketplaceFees > 0
               ? ` • Taxas: ${formatBRL(summary.totalMarketplaceFees)}`
               : ''}
+            {summary.totalTaxes > 0 ? ` • Impostos: ${formatBRL(summary.totalTaxes)}` : ''}
           </p>
         </div>
 

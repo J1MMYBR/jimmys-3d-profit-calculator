@@ -32,10 +32,94 @@ export function getPrinterTotalValue(settings: PrinterSettings): number {
   );
 }
 
-export function getAmortizationPerHour(settings: PrinterSettings): number {
+/**
+ * Valor de nota (preço à vista) da impressora: base da depreciação.
+ * No parcelado, se o preço à vista não for informado (ou for maior que o total parcelado),
+ * usa o total parcelado.
+ */
+export function getPrinterInvoiceValue(settings: PrinterSettings): number {
   const total = getPrinterTotalValue(settings);
-  const life = Math.max(1, Number(settings.lifespanHours) || 3000);
-  return total / life;
+  if (settings.paymentType === 'cash') return total;
+  const cash = Math.max(0, Number(settings.cashPrice) || 0);
+  return cash > 0 ? Math.min(cash, total) : total;
+}
+
+/** Juros do parcelamento (total parcelado − preço à vista): custo financeiro, não desgaste. */
+export function getPrinterFinancingCost(settings: PrinterSettings): number {
+  if (settings.paymentType === 'cash') return 0;
+  return Math.max(0, getPrinterTotalValue(settings) - getPrinterInvoiceValue(settings));
+}
+
+function getLifespanHours(settings: PrinterSettings): number {
+  return Math.max(1, Number(settings.lifespanHours) || 3000);
+}
+
+/** Depreciação por hora: (valor de nota − valor residual) ÷ vida útil. */
+export function getDepreciationPerHour(settings: PrinterSettings): number {
+  const residual = Math.max(0, Number(settings.residualValue) || 0);
+  const base = Math.max(0, getPrinterInvoiceValue(settings) - residual);
+  return base / getLifespanHours(settings);
+}
+
+/** Juros do parcelamento diluídos na vida útil (R$/h). */
+export function getFinancingCostPerHour(settings: PrinterSettings): number {
+  return getPrinterFinancingCost(settings) / getLifespanHours(settings);
+}
+
+/** Amortização total da máquina por hora = depreciação + juros do parcelamento. */
+export function getAmortizationPerHour(settings: PrinterSettings): number {
+  return getDepreciationPerHour(settings) + getFinancingCostPerHour(settings);
+}
+
+export interface PrinterUsageInsights {
+  expectedHoursPerMonth: number;
+  /** Meses até consumir a vida útil no ritmo esperado */
+  lifespanMonths: number | null;
+  /** Desgaste (amortização + manutenção) recuperado por mês no ritmo esperado */
+  monthlyWearRecovered: number;
+  /** Valor da parcela mensal (0 se à vista) */
+  installmentValue: number;
+  /** Quanto cada hora impressa precisa gerar de caixa para pagar a parcela */
+  installmentPerHour: number | null;
+  /** % da parcela coberta apenas pelo desgaste recuperado */
+  wearCoversInstallmentPercent: number | null;
+}
+
+/** Projeções de uso da impressora com base nas horas esperadas por mês. */
+export function getPrinterUsageInsights(settings: PrinterSettings): PrinterUsageInsights {
+  const hours = Math.max(0, Number(settings.expectedHoursPerMonth) || 0);
+  const maintenance = Math.max(0, Number(settings.maintenancePerHour) || 0);
+  const monthlyWearRecovered = (getAmortizationPerHour(settings) + maintenance) * hours;
+  const installmentValue =
+    settings.paymentType === 'installments'
+      ? Math.max(0, Number(settings.installmentValue) || 0)
+      : 0;
+  return {
+    expectedHoursPerMonth: hours,
+    lifespanMonths: hours > 0 ? getLifespanHours(settings) / hours : null,
+    monthlyWearRecovered,
+    installmentValue,
+    installmentPerHour: installmentValue > 0 && hours > 0 ? installmentValue / hours : null,
+    wearCoversInstallmentPercent:
+      installmentValue > 0 ? (monthlyWearRecovered / installmentValue) * 100 : null,
+  };
+}
+
+/** Limita taxas percentuais (canal + imposto) para manter o denominador do preço positivo. */
+function getPricingDenominator(feePercent: number, taxPercent: number): number {
+  return Math.max(0.05, 1 - (feePercent + taxPercent) / 100);
+}
+
+function clampFeePercent(value: unknown): number {
+  return Math.max(0, Math.min(90, Number(value) || 0));
+}
+
+function clampTaxPercent(value: unknown): number {
+  return Math.max(0, Math.min(50, Number(value) || 0));
+}
+
+function clampMoney(value: unknown): number {
+  return Math.max(0, Number(value) || 0);
 }
 
 export type ProjectInput = Omit<Project, 'id' | 'createdAt'>;
@@ -94,15 +178,17 @@ export function calculateProjectMetrics(
     filamentCost + energyCost + wearCost + failureCost + laborCost + extrasCost;
   const unitCost = totalCost / qty;
 
-  // 6. Precificação com margem desejada + eventual taxa de marketplace/cartão
+  // 6. Precificação: markup desejado + taxas do canal (% e fixa/un) + imposto (%)
+  //    Preço = (Custo × (1 + markup) + Tarifas Fixas) ÷ (1 − Taxa% − Imposto%)
   const marginPercent = Math.max(0, Number(proj.marginPercent) || 0);
-  const marketplaceFeePercent = Math.max(
-    0,
-    Math.min(90, Number(proj.marketplaceFeePercent) || 0)
-  );
-  const feeFactor = 1 - marketplaceFeePercent / 100;
+  const marketplaceFeePercent = clampFeePercent(proj.marketplaceFeePercent);
+  const marketplaceFixedFee = clampMoney(proj.marketplaceFixedFee);
+  const taxPercent = clampTaxPercent(proj.taxPercent);
+  const fixedFeesTotal = marketplaceFixedFee * qty;
   const targetNetPrice = totalCost * (1 + marginPercent / 100);
-  const suggestedPrice = feeFactor > 0 ? targetNetPrice / feeFactor : targetNetPrice;
+  const suggestedPrice =
+    (targetNetPrice + fixedFeesTotal) /
+    getPricingDenominator(marketplaceFeePercent, taxPercent);
 
   const hasOverride =
     proj.finalPriceOverride !== null &&
@@ -112,9 +198,11 @@ export function calculateProjectMetrics(
   const salePrice = hasOverride ? Number(proj.finalPriceOverride) : suggestedPrice;
   const unitSalePrice = salePrice / qty;
 
-  const marketplaceFeeCost = salePrice * (marketplaceFeePercent / 100);
-  const profit = salePrice - marketplaceFeeCost - totalCost;
+  const marketplaceFeeCost = salePrice * (marketplaceFeePercent / 100) + fixedFeesTotal;
+  const taxCost = salePrice * (taxPercent / 100);
+  const profit = salePrice - marketplaceFeeCost - taxCost - totalCost;
   const realMargin = totalCost > 0 ? (profit / totalCost) * 100 : 0;
+  const priceMargin = salePrice > 0 ? (profit / salePrice) * 100 : 0;
   const profitPerHour = totalHours > 0 ? profit / totalHours : 0;
 
   return {
@@ -135,18 +223,41 @@ export function calculateProjectMetrics(
     salePrice,
     unitSalePrice,
     marketplaceFeePercent,
+    marketplaceFixedFee,
     marketplaceFeeCost,
+    taxPercent,
+    taxCost,
     hasOverride,
     profit,
     realMargin,
+    priceMargin,
     profitPerHour,
   };
+}
+
+/**
+ * Inverso do preço: dado um preço final, calcula o markup sobre o custo que ele representa
+ * depois de descontar taxas do canal (% e fixas) e imposto.
+ */
+export function getMarkupFromPrice(
+  price: number,
+  metrics: Pick<
+    ProjectMetrics,
+    'totalCost' | 'qty' | 'marketplaceFeePercent' | 'marketplaceFixedFee' | 'taxPercent'
+  >
+): number {
+  if (!(price > 0) || !(metrics.totalCost > 0)) return 0;
+  const net =
+    price * (1 - (metrics.marketplaceFeePercent + metrics.taxPercent) / 100) -
+    metrics.marketplaceFixedFee * metrics.qty;
+  return ((net - metrics.totalCost) / metrics.totalCost) * 100;
 }
 
 export interface ProjectOrderMetrics {
   cost: number;
   revenue: number;
   marketplaceFeeCost: number;
+  taxCost: number;
   profit: number;
   wearRecovered: number;
   hours: number;
@@ -169,6 +280,7 @@ export function calculateOrderMetrics(order: ProjectOrder): ProjectOrderMetrics 
       cost: lostCost,
       revenue: 0,
       marketplaceFeeCost: 0,
+      taxCost: 0,
       profit: -lostCost,
       wearRecovered: 0,
       hours: unitHours * qty * lossFactor,
@@ -182,6 +294,7 @@ export function calculateOrderMetrics(order: ProjectOrder): ProjectOrderMetrics 
       cost: totalCost,
       revenue: 0,
       marketplaceFeeCost: 0,
+      taxCost: 0,
       profit: 0,
       wearRecovered: 0,
       hours: unitHours * qty,
@@ -189,15 +302,18 @@ export function calculateOrderMetrics(order: ProjectOrder): ProjectOrderMetrics 
   }
 
   // 'Vendido'
-  const revenue = Math.max(0, Number(order.salePrice) || 0);
-  const feePct = Math.max(0, Math.min(90, Number(order.marketplaceFeePercent) || 0));
-  const marketplaceFeeCost = revenue * (feePct / 100);
-  const profit = revenue - marketplaceFeeCost - totalCost;
+  const revenue = clampMoney(order.salePrice);
+  const feePct = clampFeePercent(order.marketplaceFeePercent);
+  const marketplaceFeeCost =
+    revenue * (feePct / 100) + clampMoney(order.marketplaceFixedFee) * qty;
+  const taxCost = revenue * (clampTaxPercent(order.taxPercent) / 100);
+  const profit = revenue - marketplaceFeeCost - taxCost - totalCost;
 
   return {
     cost: totalCost,
     revenue,
     marketplaceFeeCost,
+    taxCost,
     profit,
     wearRecovered: unitWear * qty,
     hours: unitHours * qty,
@@ -229,6 +345,7 @@ export function calculateDashboardSummary(state: AppState): DashboardSummary {
   let soldCost = 0;
   let soldWearRecovered = 0;
   let totalMarketplaceFees = 0;
+  let totalTaxes = 0;
   let totalPrintHoursSold = 0;
 
   for (const p of projects) {
@@ -248,6 +365,7 @@ export function calculateDashboardSummary(state: AppState): DashboardSummary {
           soldCost += om.cost;
           soldWearRecovered += om.wearRecovered;
           totalMarketplaceFees += om.marketplaceFeeCost;
+          totalTaxes += om.taxCost;
           totalPrintHoursSold += om.hours;
           soldCount += order.quantity;
         } else if (order.status === 'Perda / Falha') {
@@ -275,12 +393,13 @@ export function calculateDashboardSummary(state: AppState): DashboardSummary {
       soldCost += m.totalCost;
       soldWearRecovered += m.wearCost;
       totalMarketplaceFees += m.marketplaceFeeCost;
+      totalTaxes += m.taxCost;
       totalPrintHoursSold += m.totalHours;
       soldCount++;
     }
   }
 
-  const cashflow = revenue - totalMarketplaceFees - realizedCost;
+  const cashflow = revenue - totalMarketplaceFees - totalTaxes - realizedCost;
   const avgMargin = soldCost > 0 ? (netProfit / soldCost) * 100 : 0;
   const printerTotal = getPrinterTotalValue(settings);
   const recovered = Math.max(0, netProfit + soldWearRecovered);
@@ -309,6 +428,7 @@ export function calculateDashboardSummary(state: AppState): DashboardSummary {
     soldCost,
     soldWearRecovered,
     totalMarketplaceFees,
+    totalTaxes,
     cashflow,
     avgMargin,
     printerTotal,

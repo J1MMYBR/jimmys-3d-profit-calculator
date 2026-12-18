@@ -5,12 +5,17 @@ import type {
   GistSyncConfig,
   PaymentType,
   PrinterSettings,
+  SalesChannel,
   SyncStatus,
 } from '../types';
 import {
   formatBRL,
   getAmortizationPerHour,
+  getDepreciationPerHour,
+  getFinancingCostPerHour,
+  getPrinterFinancingCost,
   getPrinterTotalValue,
+  getPrinterUsageInsights,
 } from '../lib/calculations';
 import {
   CloudSyncCard,
@@ -65,6 +70,37 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const printerTotal = getPrinterTotalValue(settings);
   const amortPerHour = getAmortizationPerHour(settings);
+  const depreciationPerHour = getDepreciationPerHour(settings);
+  const financingCost = getPrinterFinancingCost(settings);
+  const financingPerHour = getFinancingCostPerHour(settings);
+  const usage = getPrinterUsageInsights(settings);
+  const salesChannels = settings.salesChannels ?? [];
+
+  const updateChannel = (id: string, patch: Partial<SalesChannel>) => {
+    onUpdateSettings({
+      salesChannels: salesChannels.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+    });
+  };
+
+  const addChannel = () => {
+    const id = `ch_${Date.now()}`;
+    onUpdateSettings({
+      salesChannels: [...salesChannels, { id, name: 'Novo canal', feePercent: 0, fixedFee: 0 }],
+    });
+  };
+
+  const removeChannel = (id: string) => {
+    if (salesChannels.length <= 1) {
+      onNotify('Mantenha pelo menos um canal de venda.', 'info');
+      return;
+    }
+    const remaining = salesChannels.filter((c) => c.id !== id);
+    onUpdateSettings({
+      salesChannels: remaining,
+      defaultSalesChannelId:
+        settings.defaultSalesChannelId === id ? remaining[0].id : settings.defaultSalesChannelId,
+    });
+  };
 
   const handleAddCatalog = (e: React.FormEvent) => {
     e.preventDefault();
@@ -168,7 +204,23 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 />
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="set-inst-cash" className="block text-xs font-semibold mb-1">
+                    Preço à Vista / Nota (R$)
+                  </label>
+                  <input
+                    id="set-inst-cash"
+                    type="number"
+                    min={0}
+                    step={10}
+                    value={settings.cashPrice}
+                    onChange={(e) =>
+                      onUpdateSettings({ cashPrice: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-semibold tabular-nums"
+                  />
+                </div>
                 <div>
                   <label htmlFor="set-inst-count" className="block text-xs font-semibold mb-1">
                     Nº de Parcelas
@@ -226,12 +278,24 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               </div>
             )}
 
-            <div className="flex flex-wrap justify-between text-xs pt-1 text-slate-600 dark:text-slate-300 font-semibold tabular-nums">
-              <span>Valor Total: {formatBRL(printerTotal)}</span>
+            <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-xs pt-1 text-slate-600 dark:text-slate-300 font-semibold tabular-nums">
+              <span>
+                Valor Total: {formatBRL(printerTotal)}
+                {financingCost > 0 && (
+                  <span className="text-amber-600 dark:text-amber-400">
+                    {' '}
+                    (juros: {formatBRL(financingCost)})
+                  </span>
+                )}
+              </span>
               <span className="text-indigo-600 dark:text-indigo-400">
                 Amortização: {formatBRL(amortPerHour)}/h
               </span>
             </div>
+            <p className="text-[11px] text-slate-400 tabular-nums">
+              Depreciação {formatBRL(depreciationPerHour)}/h = (nota − valor residual) ÷ vida útil
+              {financingPerHour > 0 && ` • Juros do parcelamento ${formatBRL(financingPerHour)}/h`}
+            </p>
           </div>
 
           {/* Parâmetros Operacionais */}
@@ -346,40 +410,82 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               />
             </div>
 
-            <div className="sm:col-span-2">
-              <label
-                htmlFor="set-default-marketplace"
-                className="block text-xs font-semibold mb-1.5"
-              >
-                Taxa de Venda / Marketplace Padrão (%)
+            <div>
+              <label htmlFor="set-residual" className="block text-xs font-semibold mb-1.5">
+                Valor Residual / Revenda ao Fim da Vida Útil (R$)
               </label>
               <input
-                id="set-default-marketplace"
+                id="set-residual"
                 type="number"
                 min={0}
-                max={90}
-                step={0.5}
-                value={settings.defaultMarketplaceFee}
+                step={50}
+                value={settings.residualValue}
+                onChange={(e) =>
+                  onUpdateSettings({ residualValue: Math.max(0, Number(e.target.value) || 0) })
+                }
+                className={`${inputClass} tabular-nums`}
+              />
+            </div>
+
+            <div>
+              <label htmlFor="set-hours-month" className="block text-xs font-semibold mb-1.5">
+                Uso Esperado (horas de impressão/mês)
+              </label>
+              <input
+                id="set-hours-month"
+                type="number"
+                min={0}
+                step={10}
+                value={settings.expectedHoursPerMonth}
                 onChange={(e) =>
                   onUpdateSettings({
-                    defaultMarketplaceFee: Math.max(
-                      0,
-                      Math.min(90, Number(e.target.value) || 0)
-                    ),
+                    expectedHoursPerMonth: Math.max(0, Number(e.target.value) || 0),
                   })
                 }
                 className={`${inputClass} tabular-nums`}
               />
-              <p className="text-[11px] text-slate-400 mt-1">
-                Aplicada automaticamente em novos projetos (0% para venda direta/Pix).
-              </p>
             </div>
           </div>
+
+          {/* Projeção de uso x parcela */}
+          {usage.expectedHoursPerMonth > 0 && (
+            <div className="p-3.5 rounded-xl bg-indigo-500/5 dark:bg-indigo-950/25 border border-indigo-500/20 text-xs space-y-1.5 tabular-nums">
+              <span className="block font-bold text-indigo-700 dark:text-indigo-300">
+                Projeção com {usage.expectedHoursPerMonth}h/mês
+              </span>
+              {usage.lifespanMonths !== null && (
+                <p className="text-slate-600 dark:text-slate-300">
+                  Vida útil consumida em ~{usage.lifespanMonths.toFixed(0)} meses (
+                  {(usage.lifespanMonths / 12).toFixed(1)} anos).
+                </p>
+              )}
+              <p className="text-slate-600 dark:text-slate-300">
+                Desgaste recuperado nas vendas: {formatBRL(usage.monthlyWearRecovered)}/mês.
+              </p>
+              {usage.installmentPerHour !== null && usage.wearCoversInstallmentPercent !== null && (
+                <p
+                  className={
+                    usage.wearCoversInstallmentPercent >= 100
+                      ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                      : 'text-amber-600 dark:text-amber-400 font-semibold'
+                  }
+                >
+                  A parcela de {formatBRL(usage.installmentValue)} exige{' '}
+                  {formatBRL(usage.installmentPerHour)} de caixa por hora impressa. O desgaste
+                  cobre {usage.wearCoversInstallmentPercent.toFixed(0)}% dela
+                  {usage.wearCoversInstallmentPercent < 100 &&
+                    ' — o restante precisa vir do lucro'}
+                  .
+                </p>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
+      <div className="lg:col-span-5 space-y-6">
       {/* Catálogo de Filamentos */}
-      <div className="lg:col-span-5 bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
         <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
           <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
             Catálogo de Filamentos
@@ -476,6 +582,123 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </button>
           </div>
         </form>
+      </div>
+      {/* Impostos & Canais de Venda */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+          <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+            Impostos &amp; Canais de Venda
+          </h3>
+        </div>
+
+        <div>
+          <label htmlFor="set-tax" className="block text-xs font-semibold mb-1.5">
+            Imposto sobre a Venda (%)
+          </label>
+          <input
+            id="set-tax"
+            type="number"
+            min={0}
+            max={50}
+            step={0.5}
+            value={settings.taxPercent}
+            onChange={(e) =>
+              onUpdateSettings({
+                taxPercent: Math.max(0, Math.min(50, Number(e.target.value) || 0)),
+              })
+            }
+            className={`${inputClass} tabular-nums`}
+          />
+          <p className="text-[11px] text-slate-400 mt-1">
+            MEI: 0% (o DAS é fixo mensal). Simples Nacional: use a sua alíquota efetiva. Aplicado
+            em novos projetos.
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <div className="grid grid-cols-[1fr_4.5rem_5rem_2rem] gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span>Canal</span>
+            <span>Taxa %</span>
+            <span>Fixo R$/un</span>
+            <span />
+          </div>
+          {salesChannels.map((c) => (
+            <div key={c.id} className="grid grid-cols-[1fr_4.5rem_5rem_2rem] gap-2 items-center">
+              <input
+                type="text"
+                value={c.name}
+                aria-label={`Nome do canal ${c.name}`}
+                onChange={(e) => updateChannel(c.id, { name: e.target.value })}
+                className="min-w-0 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+              <input
+                type="number"
+                min={0}
+                max={90}
+                step={0.5}
+                value={c.feePercent}
+                aria-label={`Taxa percentual de ${c.name}`}
+                onChange={(e) =>
+                  updateChannel(c.id, {
+                    feePercent: Math.max(0, Math.min(90, Number(e.target.value) || 0)),
+                  })
+                }
+                className="w-full px-2 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+              <input
+                type="number"
+                min={0}
+                step={0.5}
+                value={c.fixedFee}
+                aria-label={`Tarifa fixa por unidade de ${c.name}`}
+                onChange={(e) =>
+                  updateChannel(c.id, { fixedFee: Math.max(0, Number(e.target.value) || 0) })
+                }
+                className="w-full px-2 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+              <button
+                type="button"
+                onClick={() => removeChannel(c.id)}
+                title="Remover canal"
+                aria-label={`Remover canal ${c.name}`}
+                className="p-2 rounded-xl text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            onClick={addChannel}
+            className="w-full py-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer flex items-center justify-center gap-1.5"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Adicionar canal
+          </button>
+          <p className="text-[11px] text-slate-400">
+            Valores de referência: as comissões e tarifas fixas dos marketplaces mudam com
+            frequência, confira as tabelas atuais.
+          </p>
+        </div>
+
+        <div>
+          <label htmlFor="set-default-channel" className="block text-xs font-semibold mb-1.5">
+            Canal Padrão para Novos Projetos
+          </label>
+          <select
+            id="set-default-channel"
+            value={settings.defaultSalesChannelId}
+            onChange={(e) => onUpdateSettings({ defaultSalesChannelId: e.target.value })}
+            className={inputClass}
+          >
+            {salesChannels.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
       </div>
 
       {/* Sincronização na Nuvem (GitHub Gist Privado) & IndexedDB */}

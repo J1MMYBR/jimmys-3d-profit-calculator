@@ -376,9 +376,17 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                             {p.qty}x • {formatDuration(p.printHours, p.printMinutes)} •{' '}
                             {m.totalGrams.toFixed(0)}g
                           </span>
-                          {p.marketplaceFeePercent > 0 && (
+                          {(p.marketplaceFeePercent > 0 || (p.marketplaceFixedFee ?? 0) > 0) && (
                             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-400">
                               Taxa {p.marketplaceFeePercent}%
+                              {(p.marketplaceFixedFee ?? 0) > 0
+                                ? ` + ${formatBRL(p.marketplaceFixedFee ?? 0)}`
+                                : ''}
+                            </span>
+                          )}
+                          {(p.taxPercent ?? 0) > 0 && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-500/15 text-slate-600 dark:text-slate-300">
+                              Imposto {p.taxPercent}%
                             </span>
                           )}
                         </div>
@@ -453,7 +461,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                     </div>
                     <div className="text-right">
                       <span className="block text-[10px] uppercase font-semibold text-slate-400">
-                        Lucro ({m.realMargin.toFixed(0)}%)
+                        Lucro ({m.priceMargin.toFixed(0)}% do preço)
                       </span>
                       <span
                         className={`font-extrabold text-sm ${

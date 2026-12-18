@@ -52,20 +52,38 @@ export interface FinanceSummary {
   projectedPendingBalance: number;
 }
 
+/** Canal de venda editável (Pix, maquininha, marketplaces) com taxa percentual + tarifa fixa por unidade. */
+export interface SalesChannel {
+  id: string;
+  name: string;
+  /** Comissão percentual sobre o preço de venda (%) */
+  feePercent: number;
+  /** Tarifa fixa cobrada por unidade vendida (R$) */
+  fixedFee: number;
+}
+
 export interface PrinterSettings {
   printerName: string;
   paymentType: PaymentType;
+  /** Preço à vista / valor de nota da impressora (base da depreciação, também no parcelado) */
   cashPrice: number;
   installmentsCount: number;
   installmentValue: number;
   installmentsPaid: number;
+  /** Valor estimado de revenda ao fim da vida útil (R$), abatido da depreciação */
+  residualValue: number;
+  /** Horas de impressão esperadas por mês (para projeções de uso e de parcela) */
+  expectedHoursPerMonth: number;
   lifespanHours: number;
   watts: number;
   energyPrice: number;
   defaultFailureRate: number;
   laborRate: number;
   maintenancePerHour: number;
-  defaultMarketplaceFee: number;
+  /** Imposto sobre a venda (%), ex.: alíquota do Simples Nacional. MEI = 0 (DAS é fixo mensal). */
+  taxPercent: number;
+  salesChannels: SalesChannel[];
+  defaultSalesChannelId: string;
 }
 
 export interface CatalogFilament {
@@ -121,6 +139,10 @@ export interface ProjectOrder {
   salePrice: number;
   /** Taxa de marketplace/cartão específica desta venda (%) */
   marketplaceFeePercent: number;
+  /** Tarifa fixa do canal por unidade vendida (R$) */
+  marketplaceFixedFee?: number;
+  /** Imposto sobre esta venda (%) */
+  taxPercent?: number;
   /** Percentual perdido na falha (ex.: 100 = perda total, 50 = falhou na metade) */
   lossPercent?: number;
   /** Motivo da falha/perda ou observação do pedido */
@@ -149,6 +171,10 @@ export interface Project {
   extras: ProjectExtra[];
   marginPercent: number;
   marketplaceFeePercent: number;
+  /** Tarifa fixa do canal por unidade (R$) */
+  marketplaceFixedFee?: number;
+  /** Imposto sobre a venda (%) */
+  taxPercent?: number;
   finalPriceOverride: number | null;
   slicerMeta?: SlicerMetadata | null;
   orders?: ProjectOrder[];
@@ -192,10 +218,18 @@ export interface ProjectMetrics {
   salePrice: number;
   unitSalePrice: number;
   marketplaceFeePercent: number;
+  /** Tarifa fixa por unidade (R$) */
+  marketplaceFixedFee: number;
+  /** Total de taxas do canal (percentual + fixas) */
   marketplaceFeeCost: number;
+  taxPercent: number;
+  taxCost: number;
   hasOverride: boolean;
   profit: number;
+  /** Markup realizado: lucro ÷ custo (%) */
   realMargin: number;
+  /** Margem líquida sobre o preço: lucro ÷ preço de venda (%) */
+  priceMargin: number;
   profitPerHour: number;
 }
 
@@ -212,6 +246,7 @@ export interface DashboardSummary {
   soldCost: number;
   soldWearRecovered: number;
   totalMarketplaceFees: number;
+  totalTaxes: number;
   cashflow: number;
   avgMargin: number;
   printerTotal: number;

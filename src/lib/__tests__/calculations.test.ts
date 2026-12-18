@@ -6,11 +6,17 @@ import {
   calculateOrderMetrics,
   calculateProjectMetrics,
   getAmortizationPerHour,
+  getDepreciationPerHour,
   getFinancialEntryUnitCost,
+  getFinancingCostPerHour,
+  getMarkupFromPrice,
+  getPrinterFinancingCost,
+  getPrinterInvoiceValue,
   getPrinterTotalValue,
+  getPrinterUsageInsights,
   isFinancialEntryOverdue,
 } from '../calculations';
-import { getDefaultState } from '../defaults';
+import { getDefaultState, normalizeState } from '../defaults';
 import type { FinancialEntry, ProjectOrder } from '../../types';
 
 describe('calculations', () => {
@@ -102,6 +108,123 @@ describe('calculations', () => {
     expect(m.marketplaceFeeCost).toBeCloseTo(m.salePrice * 0.2, 4);
     expect(m.profit).toBeCloseTo(m.totalCost, 4);
     expect(m.realMargin).toBeCloseTo(100, 2);
+  });
+
+  it('includes fixed per-unit channel fee and sales tax in suggested price and profit', () => {
+    const state = getDefaultState();
+    const proj = {
+      name: 'Chaveiro Shopee',
+      category: 'Utilidade',
+      qty: 2,
+      status: 'Ideia' as const,
+      notes: '',
+      filaments: [{ filamentId: 'fil_pla', name: 'PLA', pricePerKg: 100, grams: 100 }],
+      purgeGrams: 0,
+      printHours: 1,
+      printMinutes: 0,
+      failureRate: 0,
+      laborMinutes: 0,
+      extras: [],
+      marginPercent: 50,
+      marketplaceFeePercent: 20,
+      marketplaceFixedFee: 4,
+      taxPercent: 6,
+      finalPriceOverride: null,
+    };
+
+    const m = calculateProjectMetrics(proj, state.settings);
+    // Preço = (custo × 1,5 + 4 × 2) ÷ (1 − 0,20 − 0,06)
+    expect(m.suggestedPrice).toBeCloseTo((m.totalCost * 1.5 + 8) / 0.74, 6);
+    expect(m.marketplaceFeeCost).toBeCloseTo(m.salePrice * 0.2 + 8, 6);
+    expect(m.taxCost).toBeCloseTo(m.salePrice * 0.06, 6);
+    // Lucro preserva o markup de 50% sobre o custo depois de taxas e impostos
+    expect(m.profit).toBeCloseTo(m.totalCost * 0.5, 6);
+    expect(m.realMargin).toBeCloseTo(50, 4);
+    expect(m.priceMargin).toBeCloseTo((m.profit / m.salePrice) * 100, 6);
+
+    // Inverso: o preço sugerido volta ao markup de 50%
+    expect(getMarkupFromPrice(m.suggestedPrice, m)).toBeCloseTo(50, 4);
+  });
+
+  it('subtracts fixed fees and taxes from sold orders and dashboard cashflow', () => {
+    const order: ProjectOrder = {
+      id: 'o_tax',
+      status: 'Vendido',
+      quantity: 2,
+      date: '2026-12-10',
+      extraCost: 0,
+      salePrice: 100,
+      marketplaceFeePercent: 10, // R$ 10
+      marketplaceFixedFee: 3, // R$ 6
+      taxPercent: 5, // R$ 5
+      unitCostSnapshot: 20, // R$ 40
+      unitWearSnapshot: 2,
+      unitHoursSnapshot: 1,
+      createdAt: '2026-12-10T00:00:00Z',
+    };
+    const om = calculateOrderMetrics(order);
+    expect(om.marketplaceFeeCost).toBeCloseTo(16, 6);
+    expect(om.taxCost).toBeCloseTo(5, 6);
+    expect(om.profit).toBeCloseTo(100 - 16 - 5 - 40, 6);
+
+    const state = getDefaultState();
+    const summary = calculateDashboardSummary({
+      ...state,
+      projects: [{ ...state.projects[0], orders: [order] }],
+    });
+    expect(summary.totalTaxes).toBeCloseTo(5, 6);
+    expect(summary.cashflow).toBeCloseTo(100 - 16 - 5 - 40, 6);
+  });
+
+  it('splits printer amortization into depreciation (minus residual) and installment interest', () => {
+    const state = getDefaultState();
+    const settings = {
+      ...state.settings,
+      paymentType: 'installments' as const,
+      cashPrice: 3600,
+      installmentsCount: 12,
+      installmentValue: 350, // total 4200 -> juros 600
+      residualValue: 600,
+      lifespanHours: 3000,
+      maintenancePerHour: 0,
+      expectedHoursPerMonth: 100,
+    };
+    expect(getPrinterInvoiceValue(settings)).toBe(3600);
+    expect(getPrinterFinancingCost(settings)).toBe(600);
+    expect(getDepreciationPerHour(settings)).toBeCloseTo(3000 / 3000, 6);
+    expect(getFinancingCostPerHour(settings)).toBeCloseTo(600 / 3000, 6);
+    expect(getAmortizationPerHour(settings)).toBeCloseTo(1.2, 6);
+
+    const usage = getPrinterUsageInsights(settings);
+    expect(usage.lifespanMonths).toBeCloseTo(30, 6);
+    expect(usage.monthlyWearRecovered).toBeCloseTo(120, 6);
+    expect(usage.installmentPerHour).toBeCloseTo(3.5, 6);
+    expect(usage.wearCoversInstallmentPercent).toBeCloseTo((120 / 350) * 100, 6);
+
+    // Sem preço à vista informado, a base da depreciação é o total parcelado
+    expect(getPrinterInvoiceValue({ ...settings, cashPrice: 0 })).toBe(4200);
+    expect(getPrinterFinancingCost({ ...settings, cashPrice: 0 })).toBe(0);
+  });
+
+  it('migrates legacy settings to editable sales channels and tax', () => {
+    const legacy = getDefaultState() as unknown as Record<string, unknown>;
+    const legacySettings = { ...(legacy.settings as Record<string, unknown>) };
+    delete legacySettings.salesChannels;
+    delete legacySettings.defaultSalesChannelId;
+    delete legacySettings.taxPercent;
+    delete legacySettings.residualValue;
+    delete legacySettings.expectedHoursPerMonth;
+    legacySettings.defaultMarketplaceFee = 20;
+
+    const normalized = normalizeState({ ...legacy, settings: legacySettings });
+    expect(normalized.settings.salesChannels.length).toBeGreaterThan(0);
+    expect(normalized.settings.defaultSalesChannelId).toBe('ch_shopee');
+    expect(normalized.settings.taxPercent).toBe(0);
+    expect(normalized.settings.residualValue).toBe(0);
+    expect(normalized.settings.expectedHoursPerMonth).toBeGreaterThan(0);
+    expect('defaultMarketplaceFee' in normalized.settings).toBe(false);
+    expect(normalized.projects[0].taxPercent).toBe(0);
+    expect(normalized.projects[0].marketplaceFixedFee).toBe(0);
   });
 
   it('applies dashboard status rules correctly (Ideia/A Fazer ignored, Em Andamento cost only, Vendido all)', () => {

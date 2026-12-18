@@ -20,7 +20,6 @@ import type {
 } from '../types';
 import {
   MARGIN_PRESETS,
-  MARKETPLACE_PRESETS,
   PROJECT_CATEGORIES,
   PROJECT_STATUSES,
 } from '../lib/defaults';
@@ -30,6 +29,7 @@ import {
   formatBRL,
   formatDuration,
   getFinancialEntryUnitCost,
+  getMarkupFromPrice,
   type ProjectInput,
 } from '../lib/calculations';
 import { compressThumbnailDataUrl } from '../lib/imageUtils';
@@ -51,6 +51,8 @@ export interface CalculatorFormState {
   extras: ProjectExtra[];
   marginPercent: number;
   marketplaceFeePercent: number;
+  marketplaceFixedFee: number;
+  taxPercent: number;
   finalPriceOverride: string;
 }
 
@@ -101,6 +103,8 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
     extras: form.extras.filter((e) => e.name.trim() !== '' || e.value > 0),
     marginPercent: Math.max(0, Number(form.marginPercent) || 0),
     marketplaceFeePercent: Math.max(0, Math.min(90, Number(form.marketplaceFeePercent) || 0)),
+    marketplaceFixedFee: Math.max(0, Number(form.marketplaceFixedFee) || 0),
+    taxPercent: Math.max(0, Math.min(50, Number(form.taxPercent) || 0)),
     finalPriceOverride:
       form.finalPriceOverride !== '' && Number(form.finalPriceOverride) > 0
         ? Number(form.finalPriceOverride)
@@ -209,9 +213,7 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
   const handleFinalPriceChange = (raw: string) => {
     const num = Number(raw);
     if (raw !== '' && num > 0 && metrics.totalCost > 0) {
-      const feeRatio = 1 - metrics.marketplaceFeePercent / 100;
-      const netRevenue = num * feeRatio;
-      const computedMargin = ((netRevenue - metrics.totalCost) / metrics.totalCost) * 100;
+      const computedMargin = getMarkupFromPrice(num, metrics);
       onChangeForm((prev) => ({
         ...prev,
         finalPriceOverride: raw,
@@ -861,32 +863,34 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
             </div>
           </div>
 
-          {/* Canal de Venda / Taxa Marketplace */}
+          {/* Canal de Venda, Taxas e Impostos */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label
-                htmlFor="calc-marketplace-fee"
-                className="text-xs font-semibold text-slate-600 dark:text-slate-300"
-              >
-                Canal / Taxa de Venda (%)
-              </label>
-              {metrics.marketplaceFeeCost > 0 && (
-                <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
-                  Taxa: {formatBRL(metrics.marketplaceFeeCost)}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Canal de Venda, Taxas &amp; Impostos
+              </span>
+              {(metrics.marketplaceFeeCost > 0 || metrics.taxCost > 0) && (
+                <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 tabular-nums text-right">
+                  {metrics.marketplaceFeeCost > 0 && `Taxas: ${formatBRL(metrics.marketplaceFeeCost)}`}
+                  {metrics.marketplaceFeeCost > 0 && metrics.taxCost > 0 && ' • '}
+                  {metrics.taxCost > 0 && `Imposto: ${formatBRL(metrics.taxCost)}`}
                 </span>
               )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              {MARKETPLACE_PRESETS.map((preset) => {
-                const active = Number(form.marketplaceFeePercent) === preset.fee;
+              {(settings.salesChannels ?? []).map((channel) => {
+                const active =
+                  Number(form.marketplaceFeePercent) === channel.feePercent &&
+                  Number(form.marketplaceFixedFee) === channel.fixedFee;
                 return (
                   <button
-                    key={preset.label}
+                    key={channel.id}
                     type="button"
                     onClick={() =>
                       onChangeForm((prev) => ({
                         ...prev,
-                        marketplaceFeePercent: preset.fee,
+                        marketplaceFeePercent: channel.feePercent,
+                        marketplaceFixedFee: channel.fixedFee,
                       }))
                     }
                     className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
@@ -895,29 +899,84 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                     }`}
                   >
-                    {preset.label} ({preset.fee}%)
+                    {channel.name} ({channel.feePercent}%
+                    {channel.fixedFee > 0 ? ` + ${formatBRL(channel.fixedFee)}` : ''})
                   </button>
                 );
               })}
-              <input
-                id="calc-marketplace-fee"
-                type="number"
-                min={0}
-                max={90}
-                step={0.5}
-                value={form.marketplaceFeePercent}
-                onChange={(e) =>
-                  onChangeForm((prev) => ({
-                    ...prev,
-                    marketplaceFeePercent: Math.max(
-                      0,
-                      Math.min(90, Number(e.target.value) || 0)
-                    ),
-                  }))
-                }
-                aria-label="Taxa personalizada de venda em porcentagem"
-                className="w-16 px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold tabular-nums text-center focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label
+                  htmlFor="calc-marketplace-fee"
+                  className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1"
+                >
+                  Taxa do canal (%)
+                </label>
+                <input
+                  id="calc-marketplace-fee"
+                  type="number"
+                  min={0}
+                  max={90}
+                  step={0.5}
+                  value={form.marketplaceFeePercent}
+                  onChange={(e) =>
+                    onChangeForm((prev) => ({
+                      ...prev,
+                      marketplaceFeePercent: Math.max(
+                        0,
+                        Math.min(90, Number(e.target.value) || 0)
+                      ),
+                    }))
+                  }
+                  className="w-full px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="calc-marketplace-fixed"
+                  className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1"
+                >
+                  Tarifa fixa (R$/un)
+                </label>
+                <input
+                  id="calc-marketplace-fixed"
+                  type="number"
+                  min={0}
+                  step={0.5}
+                  value={form.marketplaceFixedFee}
+                  onChange={(e) =>
+                    onChangeForm((prev) => ({
+                      ...prev,
+                      marketplaceFixedFee: Math.max(0, Number(e.target.value) || 0),
+                    }))
+                  }
+                  className="w-full px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="calc-tax"
+                  className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1"
+                >
+                  Imposto (%)
+                </label>
+                <input
+                  id="calc-tax"
+                  type="number"
+                  min={0}
+                  max={50}
+                  step={0.5}
+                  value={form.taxPercent}
+                  onChange={(e) =>
+                    onChangeForm((prev) => ({
+                      ...prev,
+                      taxPercent: Math.max(0, Math.min(50, Number(e.target.value) || 0)),
+                    }))
+                  }
+                  className="w-full px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
             </div>
           </div>
 
@@ -926,7 +985,7 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label htmlFor="calc-margin" className="block text-xs font-semibold mb-1">
-                  Margem Desejada (%)
+                  Markup sobre Custo (%)
                 </label>
                 <input
                   id="calc-margin"
@@ -965,7 +1024,7 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
                   className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
                 <p className="text-[10px] text-slate-400 mt-1.5">
-                  Edição bidirecional com margem
+                  Edição bidirecional com o markup
                 </p>
               </div>
             </div>
@@ -979,7 +1038,7 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
                 <span className="text-[11px] opacity-85 text-right">
                   {metrics.hasOverride
                     ? `Preço fechado (Sugerido: ${formatBRL(metrics.suggestedPrice)})`
-                    : `Sugerido (+${form.marginPercent}%)`}
+                    : `Sugerido (markup +${form.marginPercent}%)`}
                 </span>
               </div>
               <div className="flex items-baseline justify-between gap-2">
@@ -993,8 +1052,10 @@ export const CalculatorTab: React.FC<CalculatorTabProps> = ({
               <div className="pt-2 border-t border-white/20 grid grid-cols-2 gap-2 text-xs">
                 <div>
                   <span className="block opacity-80">Lucro Líquido Estimado</span>
-                  <span className="text-sm font-extrabold">
-                    {formatBRL(metrics.profit)} ({metrics.realMargin.toFixed(0)}%)
+                  <span className="text-sm font-extrabold">{formatBRL(metrics.profit)}</span>
+                  <span className="block text-[10px] opacity-85">
+                    Margem {metrics.priceMargin.toFixed(0)}% do preço • Markup{' '}
+                    {metrics.realMargin.toFixed(0)}%
                   </span>
                 </div>
                 <div className="text-right">

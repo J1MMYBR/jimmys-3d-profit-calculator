@@ -14,7 +14,6 @@ import type {
   ProjectOrder,
   ProjectOrderStatus,
 } from '../types';
-import { MARKETPLACE_PRESETS } from '../lib/defaults';
 import { calculateProjectMetrics, formatBRL } from '../lib/calculations';
 
 interface ProjectOrderModalProps {
@@ -63,6 +62,8 @@ export const ProjectOrderModal: React.FC<ProjectOrderModalProps> = ({
   const [customization, setCustomization] = useState('');
   const [extraCost, setExtraCost] = useState('0');
   const [marketplaceFeePercent, setMarketplaceFeePercent] = useState(0);
+  const [marketplaceFixedFee, setMarketplaceFixedFee] = useState(0);
+  const [taxPercent, setTaxPercent] = useState(0);
   const [salePrice, setSalePrice] = useState('');
   const [lossPercent, setLossPercent] = useState(100);
   const [notes, setNotes] = useState('');
@@ -81,6 +82,10 @@ export const ProjectOrderModal: React.FC<ProjectOrderModalProps> = ({
       setMarketplaceFeePercent(
         convertingOrder.marketplaceFeePercent ?? project.marketplaceFeePercent ?? 0
       );
+      setMarketplaceFixedFee(
+        convertingOrder.marketplaceFixedFee ?? project.marketplaceFixedFee ?? 0
+      );
+      setTaxPercent(convertingOrder.taxPercent ?? project.taxPercent ?? 0);
       setSalePrice(
         convertingOrder.salePrice > 0
           ? convertingOrder.salePrice.toFixed(2)
@@ -95,6 +100,8 @@ export const ProjectOrderModal: React.FC<ProjectOrderModalProps> = ({
       setCustomization('');
       setExtraCost('0');
       setMarketplaceFeePercent(project.marketplaceFeePercent ?? 0);
+      setMarketplaceFixedFee(project.marketplaceFixedFee ?? 0);
+      setTaxPercent(project.taxPercent ?? 0);
       setSalePrice(m.unitSalePrice.toFixed(2));
       setLossPercent(100);
       setNotes('');
@@ -125,12 +132,17 @@ export const ProjectOrderModal: React.FC<ProjectOrderModalProps> = ({
   const safeExtraCost = Math.max(0, Number(extraCost) || 0);
   const safeSalePrice = Math.max(0, Number(salePrice) || 0);
   const safeFeePct = Math.max(0, Math.min(90, Number(marketplaceFeePercent) || 0));
+  const safeFixedFee = Math.max(0, Number(marketplaceFixedFee) || 0);
+  const safeTaxPct = Math.max(0, Math.min(50, Number(taxPercent) || 0));
 
   const isLoss = status === 'Perda / Falha';
   const totalCost = isLoss
     ? unitCost * safeQty * (lossPercent / 100) + safeExtraCost
     : unitCost * safeQty + safeExtraCost;
-  const feeValue = isLoss ? 0 : safeSalePrice * (safeFeePct / 100);
+  const feeValue = isLoss
+    ? 0
+    : safeSalePrice * (safeFeePct / 100) + safeFixedFee * safeQty +
+      safeSalePrice * (safeTaxPct / 100);
   const estimatedProfit = isLoss ? -totalCost : safeSalePrice - feeValue - totalCost;
 
   const handleQtyChange = (nextQty: number) => {
@@ -154,6 +166,8 @@ export const ProjectOrderModal: React.FC<ProjectOrderModalProps> = ({
         extraCost: safeExtraCost,
         salePrice: isLoss ? 0 : safeSalePrice,
         marketplaceFeePercent: isLoss ? 0 : safeFeePct,
+        marketplaceFixedFee: isLoss ? 0 : safeFixedFee,
+        taxPercent: isLoss ? 0 : safeTaxPct,
         lossPercent: isLoss ? lossPercent : undefined,
         notes: notes.trim(),
         unitCostSnapshot: unitCost,
@@ -357,38 +371,87 @@ export const ProjectOrderModal: React.FC<ProjectOrderModalProps> = ({
         {/* Campos específicos: Canal de venda OU Percentual/Motivo da Falha */}
         {!isLoss ? (
           <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-              Canal / Taxa desta venda (%)
-            </label>
+            <span className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+              Canal, taxas &amp; imposto desta venda
+            </span>
             <div className="flex flex-wrap items-center gap-1.5">
-              {MARKETPLACE_PRESETS.map((preset) => (
-                <button
-                  key={preset.label}
-                  type="button"
-                  onClick={() => setMarketplaceFeePercent(preset.fee)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
-                    marketplaceFeePercent === preset.fee
-                      ? 'bg-indigo-600 text-white'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {preset.label} ({preset.fee}%)
-                </button>
-              ))}
-              <input
-                type="number"
-                min={0}
-                max={90}
-                step={0.5}
-                value={marketplaceFeePercent}
-                onChange={(e) =>
-                  setMarketplaceFeePercent(
-                    Math.max(0, Math.min(90, Number(e.target.value) || 0))
-                  )
-                }
-                aria-label="Taxa personalizada"
-                className="w-16 px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold tabular-nums text-center"
-              />
+              {(settings.salesChannels ?? []).map((channel) => {
+                const active =
+                  marketplaceFeePercent === channel.feePercent &&
+                  marketplaceFixedFee === channel.fixedFee;
+                return (
+                  <button
+                    key={channel.id}
+                    type="button"
+                    onClick={() => {
+                      setMarketplaceFeePercent(channel.feePercent);
+                      setMarketplaceFixedFee(channel.fixedFee);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                      active
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {channel.name} ({channel.feePercent}%
+                    {channel.fixedFee > 0 ? ` + ${formatBRL(channel.fixedFee)}` : ''})
+                  </button>
+                );
+              })}
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label htmlFor="ord-fee" className="block text-[10px] font-semibold text-slate-500 mb-1">
+                  Taxa (%)
+                </label>
+                <input
+                  id="ord-fee"
+                  type="number"
+                  min={0}
+                  max={90}
+                  step={0.5}
+                  value={marketplaceFeePercent}
+                  onChange={(e) =>
+                    setMarketplaceFeePercent(
+                      Math.max(0, Math.min(90, Number(e.target.value) || 0))
+                    )
+                  }
+                  className={`${inputClass} tabular-nums`}
+                />
+              </div>
+              <div>
+                <label htmlFor="ord-fixed-fee" className="block text-[10px] font-semibold text-slate-500 mb-1">
+                  Tarifa fixa (R$/un)
+                </label>
+                <input
+                  id="ord-fixed-fee"
+                  type="number"
+                  min={0}
+                  step={0.5}
+                  value={marketplaceFixedFee}
+                  onChange={(e) =>
+                    setMarketplaceFixedFee(Math.max(0, Number(e.target.value) || 0))
+                  }
+                  className={`${inputClass} tabular-nums`}
+                />
+              </div>
+              <div>
+                <label htmlFor="ord-tax" className="block text-[10px] font-semibold text-slate-500 mb-1">
+                  Imposto (%)
+                </label>
+                <input
+                  id="ord-tax"
+                  type="number"
+                  min={0}
+                  max={50}
+                  step={0.5}
+                  value={taxPercent}
+                  onChange={(e) =>
+                    setTaxPercent(Math.max(0, Math.min(50, Number(e.target.value) || 0)))
+                  }
+                  className={`${inputClass} tabular-nums`}
+                />
+              </div>
             </div>
           </div>
         ) : (

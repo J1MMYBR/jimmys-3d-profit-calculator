@@ -7,6 +7,7 @@ import type {
   ProjectOrder,
   ProjectOrderStatus,
   ProjectStatus,
+  SalesChannel,
 } from '../types';
 
 export const PROJECT_STATUSES: ProjectStatus[] = [
@@ -43,12 +44,28 @@ function toISODateOffset(daysOffset: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-export const MARKETPLACE_PRESETS = [
-  { label: 'Direto / Pix', fee: 0 },
-  { label: 'Cartão', fee: 4.5 },
-  { label: 'Mercado Livre', fee: 16 },
-  { label: 'Shopee', fee: 20 },
+/**
+ * Canais de venda padrão (valores de referência, editáveis em Configurações).
+ * As tabelas de comissão e tarifa fixa dos marketplaces mudam com frequência: confira as atuais.
+ */
+export const DEFAULT_SALES_CHANNELS: SalesChannel[] = [
+  { id: 'ch_direto', name: 'Direto / Pix', feePercent: 0, fixedFee: 0 },
+  { id: 'ch_cartao', name: 'Cartão', feePercent: 4.5, fixedFee: 0 },
+  { id: 'ch_mercadolivre', name: 'Mercado Livre', feePercent: 16, fixedFee: 6 },
+  { id: 'ch_shopee', name: 'Shopee', feePercent: 20, fixedFee: 4 },
 ];
+
+export function normalizeSalesChannels(raw: unknown): SalesChannel[] {
+  if (!Array.isArray(raw)) return DEFAULT_SALES_CHANNELS.map((c) => ({ ...c }));
+  return raw
+    .filter((c): c is Partial<SalesChannel> => !!c && typeof c === 'object')
+    .map((c, idx) => ({
+      id: typeof c.id === 'string' && c.id ? c.id : `ch_${idx}_${Date.now()}`,
+      name: typeof c.name === 'string' ? c.name : 'Canal',
+      feePercent: Math.max(0, Math.min(90, Number(c.feePercent) || 0)),
+      fixedFee: Math.max(0, Number(c.fixedFee) || 0),
+    }));
+}
 
 export const MARGIN_PRESETS = [50, 100, 150, 200];
 
@@ -61,13 +78,17 @@ export function getDefaultState(): AppState {
       installmentsCount: 12,
       installmentValue: 349.9,
       installmentsPaid: 2,
+      residualValue: 0,
+      expectedHoursPerMonth: 60,
       lifespanHours: 3000,
       watts: 150,
       energyPrice: 0.95,
       defaultFailureRate: 10,
       laborRate: 30.0,
       maintenancePerHour: 0.5,
-      defaultMarketplaceFee: 0,
+      taxPercent: 0,
+      salesChannels: DEFAULT_SALES_CHANNELS.map((c) => ({ ...c })),
+      defaultSalesChannelId: 'ch_direto',
     },
     filaments: [
       { id: 'fil_pla', name: 'PLA', type: 'PLA', color: '#6366f1', pricePerKg: 110 },
@@ -215,11 +236,31 @@ export function normalizeState(raw: unknown): AppState {
     return defaults;
   }
 
+  // `defaultMarketplaceFee` é o campo legado (v1/v2) substituído pelo canal de venda padrão
+  const { defaultMarketplaceFee: legacyDefaultFee, ...rawSettings } =
+    candidate.settings as Partial<AppState['settings']> & { defaultMarketplaceFee?: number };
+  const salesChannels = normalizeSalesChannels(rawSettings.salesChannels);
+  const legacyChannel = salesChannels.find(
+    (c) => c.feePercent === (Number(legacyDefaultFee) || 0)
+  );
+  const defaultSalesChannelId =
+    typeof rawSettings.defaultSalesChannelId === 'string' &&
+    salesChannels.some((c) => c.id === rawSettings.defaultSalesChannelId)
+      ? rawSettings.defaultSalesChannelId
+      : (legacyChannel ?? salesChannels[0])?.id ?? '';
+
   const settings = {
     ...defaults.settings,
-    ...candidate.settings,
-    defaultMarketplaceFee: Number(candidate.settings.defaultMarketplaceFee ?? 0) || 0,
-    maintenancePerHour: Number(candidate.settings.maintenancePerHour ?? 0.5),
+    ...rawSettings,
+    maintenancePerHour: Number(rawSettings.maintenancePerHour ?? 0.5),
+    residualValue: Math.max(0, Number(rawSettings.residualValue ?? 0) || 0),
+    expectedHoursPerMonth: Math.max(
+      0,
+      Number(rawSettings.expectedHoursPerMonth ?? defaults.settings.expectedHoursPerMonth) || 0
+    ),
+    taxPercent: Math.max(0, Math.min(50, Number(rawSettings.taxPercent ?? 0) || 0)),
+    salesChannels,
+    defaultSalesChannelId,
   };
 
   const filaments =
@@ -263,6 +304,8 @@ export function normalizeState(raw: unknown): AppState {
       : [],
     marginPercent: Math.max(0, Number(p.marginPercent ?? 100) || 0),
     marketplaceFeePercent: Math.max(0, Math.min(90, Number(p.marketplaceFeePercent ?? 0) || 0)),
+    marketplaceFixedFee: Math.max(0, Number(p.marketplaceFixedFee ?? 0) || 0),
+    taxPercent: Math.max(0, Math.min(50, Number(p.taxPercent ?? 0) || 0)),
     finalPriceOverride:
       p.finalPriceOverride !== null && p.finalPriceOverride !== undefined && Number(p.finalPriceOverride) > 0
         ? Number(p.finalPriceOverride)
@@ -290,6 +333,8 @@ export function normalizeState(raw: unknown): AppState {
               0,
               Math.min(90, Number(o.marketplaceFeePercent) || 0)
             ),
+            marketplaceFixedFee: Math.max(0, Number(o.marketplaceFixedFee ?? 0) || 0),
+            taxPercent: Math.max(0, Math.min(50, Number(o.taxPercent ?? 0) || 0)),
             lossPercent:
               o.lossPercent !== undefined
                 ? Math.max(1, Math.min(100, Number(o.lossPercent) || 100))
