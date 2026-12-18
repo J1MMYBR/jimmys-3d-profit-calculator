@@ -27,6 +27,13 @@ React 19, TypeScript, Vite 6, Tailwind v4 (`@tailwindcss/vite`, sem `tailwind.co
   - `defaults.ts`: tem `getDefaultState()` e `normalizeState()`. Todo JSON importado, carregado ou vindo do Gist passa por `normalizeState`.
   - `storage.ts` e `indexedDb.ts`: o IndexedDB é o armazenamento principal. O `localStorage` é um espelho leve, sem miniaturas quando a cota estoura. As chaves são `makercalc3d_state_v1`, `makercalc3d_theme` e `jimmys3d_gist_config_v1`.
   - `gistSync.ts`: sincronização com um Gist privado em dois arquivos, `jimmys3d-state.json` e `jimmys3d-thumbnails.json`.
+  - `syncMerge.ts`: merge de 3 vias (base × local × nuvem). Listas com `id` são mescladas item a item, objetos campo a campo. Uma edição vence uma exclusão. Quando o mesmo campo muda nos dois lados, vence o valor local.
+- O `runSync` em `App.tsx` é sempre automático:
+  - Dispara 2s depois de cada alteração. Também dispara ao abrir a página, ao voltar do segundo plano, ao focar a janela e ao reconectar.
+  - Ao ir para o segundo plano ou fechar a página, envia na hora o que estiver pendente.
+  - A base, que é o último estado sincronizado, fica no IndexedDB (`jimmys3d_sync_base_v1`).
+  - Sem base e com a nuvem diferente (1ª conexão), o usuário escolhe entre mesclar, usar a nuvem ou sobrescrever.
+  - Nunca substitua o estado local inteiro pela nuvem fora dessas escolhas explícitas.
 
 ## Regras de negócio
 

@@ -41,6 +41,7 @@ interface SettingsTabProps {
   onGistFindExisting: () => void;
   onGistDisconnect: () => void;
   onGistResolveUseRemote: () => void;
+  onGistResolveMerge: () => void;
   onNotify: (message: string, type: 'success' | 'error' | 'info') => void;
 }
 
@@ -62,6 +63,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onGistFindExisting,
   onGistDisconnect,
   onGistResolveUseRemote,
+  onGistResolveMerge,
   onNotify,
 }) => {
   const [newName, setNewName] = useState('');
@@ -714,6 +716,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         onFindExisting={onGistFindExisting}
         onDisconnect={onGistDisconnect}
         onResolveUseRemote={onGistResolveUseRemote}
+        onResolveMerge={onGistResolveMerge}
       />
     </section>
   );

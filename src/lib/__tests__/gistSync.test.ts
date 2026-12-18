@@ -50,7 +50,7 @@ describe('gistSync', () => {
     });
 
     const res = await pushStateToGist(
-      { token: 'ghp_test', gistId: '', autoSync: false },
+      { token: 'ghp_test', gistId: '' },
       state,
       { fetchFn: mockFetch as unknown as typeof fetch }
     );
@@ -97,7 +97,6 @@ describe('gistSync', () => {
       {
         token: 'ghp_test',
         gistId: 'gist_existing',
-        autoSync: false,
         lastRemoteUpdatedAt: '2026-12-16T12:00:00.000Z',
       },
       state,

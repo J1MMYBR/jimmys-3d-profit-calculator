@@ -9,8 +9,10 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  GitMerge,
   HelpCircle,
   Loader2,
+  RefreshCw,
   Search,
   Unlink,
 } from 'lucide-react';
@@ -40,6 +42,7 @@ interface CloudSyncCardProps {
   onFindExisting: () => void;
   onDisconnect: () => void;
   onResolveUseRemote: () => void;
+  onResolveMerge: () => void;
 }
 
 function formatDateTimeBR(iso?: string): string {
@@ -69,6 +72,7 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
   onFindExisting,
   onDisconnect,
   onResolveUseRemote,
+  onResolveMerge,
 }) => {
   const [showToken, setShowToken] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
@@ -121,12 +125,12 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
             <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
             <div className="space-y-1 text-xs">
               <p className="font-extrabold text-amber-700 dark:text-amber-300 text-sm">
-                Versão mais recente detectada na nuvem (outro dispositivo)
+                Os dados da nuvem diferem dos deste aparelho
               </p>
               <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
-                O Gist privado foi atualizado em{' '}
-                <strong>{formatDateTimeBR(conflict.remoteUpdatedAt)}</strong> depois da última
-                sincronização deste navegador. Escolha qual versão deseja manter:
+                O Gist privado (atualizado em{' '}
+                <strong>{formatDateTimeBR(conflict.remoteUpdatedAt)}</strong>) ainda não foi
+                sincronizado com este navegador. Escolha como combinar os dados:
               </p>
             </div>
           </div>
@@ -134,11 +138,20 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
             <button
               type="button"
               disabled={isBusy}
+              onClick={onResolveMerge}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50"
+            >
+              <GitMerge className="w-4 h-4" />
+              Mesclar os dois (recomendado)
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
               onClick={onResolveUseRemote}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50"
             >
               <CloudDownload className="w-4 h-4" />
-              Baixar versão da nuvem (recomendado)
+              Usar só a versão da nuvem
             </button>
             <button
               type="button"
@@ -207,7 +220,8 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
             </li>
             <li>
               No <strong>2º aparelho (Celular)</strong>: cole o mesmo token, clique em{' '}
-              <strong>Buscar Gist Existente</strong> e depois em <strong>Baixar da Nuvem</strong>.
+              <strong>Buscar Gist Existente</strong> e escolha <strong>Mesclar</strong> ou{' '}
+              <strong>Usar só a versão da nuvem</strong>.
             </li>
           </ol>
         )}
@@ -270,21 +284,16 @@ export const CloudSyncCard: React.FC<CloudSyncCardProps> = ({
 
       {/* Auto-sync + Ações */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pt-1">
-        <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={config.autoSync}
-            disabled={!hasToken}
-            onChange={(e) => onUpdateConfig({ autoSync: e.target.checked })}
-            className="rounded border-slate-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500"
-          />
-          <span className="text-xs text-slate-600 dark:text-slate-300">
+        <p className="inline-flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300 max-w-xl">
+          <RefreshCw className="w-4 h-4 text-indigo-500 shrink-0 mt-0.5" />
+          <span>
             <strong className="text-slate-800 dark:text-slate-100">
-              Auto-sincronizar ao editar
+              Sincronização automática:
             </strong>{' '}
-            (envia automaticamente 3s após alterações)
+            envia 2s após cada alteração, busca a nuvem ao abrir ou voltar para a página e
+            mescla edições feitas em outros aparelhos (nada é sobrescrito por inteiro).
           </span>
-        </label>
+        </p>
 
         <div className="flex flex-wrap items-center gap-2">
           <button

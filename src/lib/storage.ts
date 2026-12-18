@@ -5,6 +5,17 @@ import { idbGet, idbSet, isIndexedDBSupported } from './indexedDb';
 export const STORAGE_KEY = 'makercalc3d_state_v1';
 export const THEME_STORAGE_KEY = 'makercalc3d_theme';
 export const GIST_CONFIG_KEY = 'jimmys3d_gist_config_v1';
+/** Último estado sincronizado com o Gist (base do merge de 3 vias). Fica só no IndexedDB. */
+export const SYNC_BASE_KEY = 'jimmys3d_sync_base_v1';
+
+export async function loadSyncBase(): Promise<AppState | null> {
+  const raw = await idbGet<unknown>(SYNC_BASE_KEY);
+  return raw ? normalizeState(raw) : null;
+}
+
+export async function persistSyncBase(state: AppState | null): Promise<boolean> {
+  return idbSet(SYNC_BASE_KEY, state);
+}
 
 /**
  * Leitura síncrona inicial (localStorage) para primeira renderização imediata.
@@ -120,19 +131,18 @@ export function loadGistConfig(): GistSyncConfig {
   try {
     const raw = localStorage.getItem(GIST_CONFIG_KEY);
     if (!raw) {
-      return { token: '', gistId: '', autoSync: false };
+      return { token: '', gistId: '' };
     }
     const parsed = JSON.parse(raw) as Partial<GistSyncConfig>;
     return {
       token: typeof parsed.token === 'string' ? parsed.token : '',
       gistId: typeof parsed.gistId === 'string' ? parsed.gistId : '',
-      autoSync: Boolean(parsed.autoSync),
       lastSyncedAt: parsed.lastSyncedAt,
       lastRemoteUpdatedAt: parsed.lastRemoteUpdatedAt,
       gistUrl: parsed.gistUrl,
     };
   } catch {
-    return { token: '', gistId: '', autoSync: false };
+    return { token: '', gistId: '' };
   }
 }
 

@@ -34,12 +34,15 @@ import {
   loadGistConfig,
   loadState,
   loadStateAsync,
+  loadSyncBase,
   loadTheme,
   parseImportedJSON,
   persistGistConfig,
   persistStateAsync,
+  persistSyncBase,
   persistTheme,
 } from './lib/storage';
+import { isSameAppState, mergeAppStates } from './lib/syncMerge';
 import {
   findExistingCalculatorGist,
   pullStateFromGist,
@@ -133,12 +136,19 @@ export const App: React.FC = () => {
     gistUrl: string;
   } | null>(null);
 
+  const [hydrated, setHydrated] = useState(false);
   const hydratedRef = useRef(false);
-  const skipNextAutoSyncRef = useRef(true);
   const stateRef = useRef(state);
   stateRef.current = state;
   const gistConfigRef = useRef(gistConfig);
   gistConfigRef.current = gistConfig;
+  const gistConflictRef = useRef(gistConflict);
+  gistConflictRef.current = gistConflict;
+  /** Último estado sabidamente igual à nuvem (base do merge de 3 vias) */
+  const syncBaseRef = useRef<AppState | null>(null);
+  const syncingRef = useRef(false);
+  const syncQueuedRef = useRef(false);
+  const lastResumeSyncRef = useRef(0);
 
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState>({
     open: false,
@@ -166,16 +176,19 @@ export const App: React.FC = () => {
     persistTheme(theme);
   }, [theme]);
 
-  // Hidratar estado completo do IndexedDB ao abrir o site
+  // Hidratar estado completo (e a base de sincronização) do IndexedDB ao abrir o site
   useEffect(() => {
     let active = true;
-    void loadStateAsync().then(({ state: loaded, backend }) => {
-      if (!active) return;
-      setStorageBackend(backend);
-      skipNextAutoSyncRef.current = true;
-      setState(loaded);
-      hydratedRef.current = true;
-    });
+    void Promise.all([loadStateAsync(), loadSyncBase()]).then(
+      ([{ state: loaded, backend }, base]) => {
+        if (!active) return;
+        setStorageBackend(backend);
+        syncBaseRef.current = base;
+        setState(loaded);
+        hydratedRef.current = true;
+        setHydrated(true);
+      }
+    );
     return () => {
       active = false;
     };
@@ -183,7 +196,7 @@ export const App: React.FC = () => {
 
   // Persistir estado no IndexedDB (principal) + localStorage (fallback leve)
   useEffect(() => {
-    if (!hydratedRef.current) return;
+    if (!hydrated) return;
     const stamped: AppState = {
       ...state,
       updatedAt: new Date().toISOString(),
@@ -193,7 +206,7 @@ export const App: React.FC = () => {
         notify('Erro ao salvar dados no navegador.', 'error');
       }
     });
-  }, [state, notify]);
+  }, [state, hydrated, notify]);
 
   // Persistir configuração local do Gist (nunca vai para o JSON exportado nem para o Gist)
   useEffect(() => {
@@ -208,6 +221,164 @@ export const App: React.FC = () => {
     };
   }, [state, storageBackend]);
 
+  /** Atualiza a configuração do Gist de forma síncrona (ref) e no estado React. */
+  const commitGistConfig = useCallback(
+    (updater: (prev: GistSyncConfig) => GistSyncConfig) => {
+      const next = updater(gistConfigRef.current);
+      gistConfigRef.current = next;
+      setGistConfig(next);
+    },
+    []
+  );
+
+  const setSyncBase = useCallback((base: AppState | null) => {
+    syncBaseRef.current = base;
+    void persistSyncBase(base);
+  }, []);
+
+  /** Envia um estado para o Gist (já verificado contra a nuvem) e o registra como nova base. */
+  const pushAndCommit = useCallback(
+    async (cfg: GistSyncConfig, toPush: AppState) => {
+      const result = await pushStateToGist(cfg, toPush, { force: true });
+      if (result.status !== 'synced') return result;
+      setSyncBase(toPush);
+      commitGistConfig((prev) => ({
+        ...prev,
+        gistId: result.gistId,
+        gistUrl: result.gistUrl,
+        lastSyncedAt: result.updatedAt,
+        lastRemoteUpdatedAt: result.updatedAt,
+      }));
+      return result;
+    },
+    [commitGistConfig, setSyncBase]
+  );
+
+  const applyStateFromCloud = useCallback((next: AppState) => {
+    setState(next);
+    setEditingProjectId(null);
+    setSlicerImport(null);
+    setForm(createInitialForm(next));
+  }, []);
+
+  /**
+   * Sincronização bidirecional com merge de 3 vias (base × local × nuvem):
+   * - nada mudou: não faz nada;
+   * - só o local mudou: envia;
+   * - só a nuvem mudou: aplica a versão da nuvem;
+   * - os dois mudaram: mescla item a item / campo a campo e envia o resultado.
+   * Sem base conhecida (1ª conexão deste aparelho) e com a nuvem diferente, pede ao usuário
+   * para escolher entre mesclar, usar a nuvem ou sobrescrever.
+   */
+  const runSync = useCallback(
+    async (opts: { manual?: boolean } = {}) => {
+      const manual = Boolean(opts.manual);
+      const cfg0 = gistConfigRef.current;
+      if (!hydratedRef.current || !cfg0.token.trim() || !cfg0.gistId.trim()) return;
+      if (gistConflictRef.current && !manual) return;
+      if (syncingRef.current) {
+        syncQueuedRef.current = true;
+        return;
+      }
+
+      syncingRef.current = true;
+      setSyncStatus('syncing');
+      setSyncError(null);
+      let changedSomething = false;
+      try {
+        do {
+          syncQueuedRef.current = false;
+          const cfg = gistConfigRef.current;
+          const remote = await pullStateFromGist(cfg);
+          const remoteChanged = remote.updatedAt !== cfg.lastRemoteUpdatedAt;
+          const local = stateRef.current;
+          const base = syncBaseRef.current;
+
+          if (!base) {
+            if (remoteChanged) {
+              setGistConflict({
+                remoteUpdatedAt: remote.updatedAt,
+                remoteState: remote.state,
+                gistUrl: remote.gistUrl,
+              });
+              setSyncStatus('conflict');
+              notify(
+                'Os dados da nuvem diferem dos deste aparelho. Escolha como combiná-los em Configurações.',
+                'info'
+              );
+              return;
+            }
+            await pushAndCommit(cfg, local);
+            changedSomething = true;
+            continue;
+          }
+
+          const localDirty = !isSameAppState(local, base);
+          if (!remoteChanged) {
+            if (localDirty) {
+              await pushAndCommit(cfg, local);
+              changedSomething = true;
+            }
+            continue;
+          }
+
+          const { state: merged, conflicts } = mergeAppStates(base, local, remote.state);
+          // Se o usuário editou algo enquanto a nuvem era baixada, preserva essas edições também
+          setState((prev) =>
+            prev === local ? merged : mergeAppStates(local, prev, merged).state
+          );
+          if (!isSameAppState(merged, remote.state)) {
+            await pushAndCommit(cfg, merged);
+          } else {
+            setSyncBase(remote.state);
+            commitGistConfig((prev) => ({
+              ...prev,
+              gistUrl: remote.gistUrl,
+              lastSyncedAt: new Date().toISOString(),
+              lastRemoteUpdatedAt: remote.updatedAt,
+            }));
+          }
+          changedSomething = true;
+
+          if (isSameAppState(merged, local)) {
+            // A nuvem só tinha o que este aparelho já tinha (ex.: envio concluído antes de fechar)
+          } else if (conflicts > 0) {
+            notify(
+              `Dados de outro aparelho mesclados. ${conflicts} campo(s) editado(s) nos dois lados: mantida a versão deste aparelho.`,
+              'info'
+            );
+          } else {
+            notify(
+              localDirty
+                ? 'Alterações de outro aparelho mescladas com as deste.'
+                : 'Dados atualizados com a versão mais recente da nuvem.',
+              'info'
+            );
+          }
+        } while (syncQueuedRef.current);
+
+        setGistConflict(null);
+        setSyncStatus('synced');
+        if (manual) {
+          notify(
+            changedSomething
+              ? 'Dados sincronizados com o GitHub Gist privado!'
+              : 'Tudo em dia com a nuvem.',
+            'success'
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao sincronizar com o GitHub.';
+        setSyncStatus('error');
+        setSyncError(msg);
+        if (manual) notify(msg, 'error');
+      } finally {
+        syncingRef.current = false;
+      }
+    },
+    [commitGistConfig, notify, pushAndCommit, setSyncBase]
+  );
+
   const handleGistPush = useCallback(
     async (force: boolean = false) => {
       const cfg = gistConfigRef.current;
@@ -216,36 +387,24 @@ export const App: React.FC = () => {
         setActiveTab('settings');
         return;
       }
+
+      // Gist já existe e não é sobrescrita forçada: sincronização com merge
+      if (cfg.gistId.trim() && !force) {
+        await runSync({ manual: true });
+        return;
+      }
+
       setSyncStatus('syncing');
       setSyncError(null);
       try {
-        const result = await pushStateToGist(cfg, stateRef.current, { force });
-        if (result.status === 'conflict') {
-          setSyncStatus('conflict');
-          setGistConflict({
-            remoteUpdatedAt: result.remoteUpdatedAt,
-            remoteState: result.remoteState,
-            gistUrl: result.gistUrl,
-          });
-          notify(
-            'Existe uma versão mais recente na nuvem! Resolva o conflito em Configurações.',
-            'info'
-          );
-          return;
-        }
+        const result = await pushAndCommit(cfg, stateRef.current);
+        if (result.status !== 'synced') return;
         setGistConflict(null);
         setSyncStatus('synced');
-        setGistConfig((prev) => ({
-          ...prev,
-          gistId: result.gistId,
-          gistUrl: result.gistUrl,
-          lastSyncedAt: result.updatedAt,
-          lastRemoteUpdatedAt: result.updatedAt,
-        }));
         notify(
           result.created
             ? 'Gist privado criado e dados enviados para a nuvem!'
-            : 'Dados sincronizados com o GitHub Gist privado!',
+            : 'Nuvem sobrescrita com os dados deste aparelho!',
           'success'
         );
       } catch (err) {
@@ -255,7 +414,7 @@ export const App: React.FC = () => {
         notify(msg, 'error');
       }
     },
-    [notify]
+    [notify, pushAndCommit, runSync]
   );
 
   const handleGistPull = useCallback(async () => {
@@ -268,14 +427,11 @@ export const App: React.FC = () => {
     setSyncError(null);
     try {
       const res = await pullStateFromGist(cfg);
-      skipNextAutoSyncRef.current = true;
-      setState(res.state);
-      setEditingProjectId(null);
-      setSlicerImport(null);
-      setForm(createInitialForm(res.state));
+      applyStateFromCloud(res.state);
+      setSyncBase(res.state);
       setGistConflict(null);
       setSyncStatus('synced');
-      setGistConfig((prev) => ({
+      commitGistConfig((prev) => ({
         ...prev,
         gistUrl: res.gistUrl,
         lastSyncedAt: new Date().toISOString(),
@@ -288,7 +444,32 @@ export const App: React.FC = () => {
       setSyncError(msg);
       notify(msg, 'error');
     }
-  }, [notify]);
+  }, [applyStateFromCloud, commitGistConfig, notify, setSyncBase]);
+
+  /** Troca de Gist (ou de conta): a base antiga não vale para o novo Gist. */
+  const handleUpdateGistConfig = useCallback(
+    (patch: Partial<GistSyncConfig>) => {
+      const prev = gistConfigRef.current;
+      const gistChanged =
+        patch.gistId !== undefined && patch.gistId.trim() !== prev.gistId.trim();
+      if (gistChanged) {
+        setSyncBase(null);
+        setGistConflict(null);
+      }
+      commitGistConfig((current) => {
+        const next: GistSyncConfig = {
+          ...current,
+          ...patch,
+          ...(gistChanged ? { lastRemoteUpdatedAt: undefined, lastSyncedAt: undefined } : {}),
+        };
+        return next;
+      });
+      if (!(patch.token ?? prev.token).trim()) setSyncStatus('disconnected');
+      else setSyncStatus((s) => (s === 'disconnected' ? 'idle' : s));
+      setSyncError(null);
+    },
+    [commitGistConfig, setSyncBase]
+  );
 
   const handleGistFindExisting = useCallback(async () => {
     const cfg = gistConfigRef.current;
@@ -308,41 +489,33 @@ export const App: React.FC = () => {
         );
         return;
       }
-      setGistConfig((prev) => ({
-        ...prev,
-        gistId: found.gistId,
-        gistUrl: found.gistUrl,
-      }));
+      handleUpdateGistConfig({ gistId: found.gistId, gistUrl: found.gistUrl });
       setSyncStatus('idle');
-      notify(
-        'Gist privado encontrado! Clique em "Baixar da Nuvem" para trazer seus dados.',
-        'success'
-      );
+      notify('Gist privado encontrado! Verificando os dados da nuvem...', 'success');
+      await runSync({ manual: true });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao buscar Gist no GitHub.';
       setSyncStatus('error');
       setSyncError(msg);
       notify(msg, 'error');
     }
-  }, [notify]);
+  }, [handleUpdateGistConfig, notify, runSync]);
 
   const handleGistDisconnect = useCallback(() => {
     clearGistConfig();
-    setGistConfig({ token: '', gistId: '', autoSync: false });
+    setSyncBase(null);
+    commitGistConfig(() => ({ token: '', gistId: '' }));
     setGistConflict(null);
     setSyncError(null);
     setSyncStatus('disconnected');
     notify('Sincronização com GitHub Gist desconectada deste navegador.', 'info');
-  }, [notify]);
+  }, [commitGistConfig, notify, setSyncBase]);
 
   const handleGistResolveUseRemote = useCallback(() => {
     if (!gistConflict) return;
-    skipNextAutoSyncRef.current = true;
-    setState(gistConflict.remoteState);
-    setEditingProjectId(null);
-    setSlicerImport(null);
-    setForm(createInitialForm(gistConflict.remoteState));
-    setGistConfig((prev) => ({
+    applyStateFromCloud(gistConflict.remoteState);
+    setSyncBase(gistConflict.remoteState);
+    commitGistConfig((prev) => ({
       ...prev,
       gistUrl: gistConflict.gistUrl,
       lastSyncedAt: new Date().toISOString(),
@@ -350,8 +523,37 @@ export const App: React.FC = () => {
     }));
     setGistConflict(null);
     setSyncStatus('synced');
-    notify('Versão mais recente da nuvem aplicada!', 'success');
-  }, [gistConflict, notify]);
+    notify('Versão da nuvem aplicada!', 'success');
+  }, [applyStateFromCloud, commitGistConfig, gistConflict, notify, setSyncBase]);
+
+  /** Une os dados deste aparelho com os da nuvem sem excluir nada (sem base comum). */
+  const handleGistResolveMerge = useCallback(async () => {
+    if (!gistConflict) return;
+    const { state: merged, conflicts } = mergeAppStates(
+      null,
+      stateRef.current,
+      gistConflict.remoteState
+    );
+    applyStateFromCloud(merged);
+    setSyncStatus('syncing');
+    setSyncError(null);
+    try {
+      await pushAndCommit(gistConfigRef.current, merged);
+      setGistConflict(null);
+      setSyncStatus('synced');
+      notify(
+        conflicts > 0
+          ? `Dados mesclados! ${conflicts} campo(s) diferentes: mantida a versão deste aparelho.`
+          : 'Dados deste aparelho e da nuvem mesclados!',
+        'success'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao sincronizar com o GitHub.';
+      setSyncStatus('error');
+      setSyncError(msg);
+      notify(msg, 'error');
+    }
+  }, [applyStateFromCloud, gistConflict, notify, pushAndCommit]);
 
   const handleHeaderSyncClick = useCallback(() => {
     if (!gistConfigRef.current.token.trim() || syncStatus === 'conflict') {
@@ -366,24 +568,55 @@ export const App: React.FC = () => {
     void handleGistPush(false);
   }, [handleGistPush, syncStatus]);
 
-  // Auto-sync debounced (3s após alterações) quando ativado pelo usuário
+  // Sincronização automática 2s após cada alteração local (só se houver diferença da base)
   useEffect(() => {
-    if (!hydratedRef.current) return;
-    if (skipNextAutoSyncRef.current) {
-      skipNextAutoSyncRef.current = false;
-      return;
-    }
-    if (!gistConfig.autoSync || !gistConfig.token.trim() || !gistConfig.gistId.trim()) {
-      return;
-    }
-    if (syncStatus === 'conflict') return;
-
+    if (!hydrated) return;
+    const cfg = gistConfigRef.current;
+    if (!cfg.token.trim() || !cfg.gistId.trim()) return;
     const timer = window.setTimeout(() => {
-      void handleGistPush(false);
-    }, 3000);
+      const base = syncBaseRef.current;
+      if (base && isSameAppState(stateRef.current, base)) return;
+      void runSync();
+    }, 2000);
     return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state]);
+  }, [state, hydrated, runSync]);
+
+  // Ao abrir, voltar do segundo plano, focar a janela ou reconectar: busca a nuvem e mescla.
+  // Ao ir para o segundo plano / fechar: envia imediatamente o que estiver pendente.
+  useEffect(() => {
+    if (!hydrated) return;
+
+    const syncOnResume = () => {
+      const now = Date.now();
+      if (now - lastResumeSyncRef.current < 3000) return;
+      lastResumeSyncRef.current = now;
+      void runSync();
+    };
+
+    const flushPending = () => {
+      const base = syncBaseRef.current;
+      if (base && isSameAppState(stateRef.current, base)) return;
+      void runSync();
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncOnResume();
+      else flushPending();
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', syncOnResume);
+    window.addEventListener('online', syncOnResume);
+    window.addEventListener('pagehide', flushPending);
+    syncOnResume();
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', syncOnResume);
+      window.removeEventListener('online', syncOnResume);
+      window.removeEventListener('pagehide', flushPending);
+    };
+  }, [hydrated, runSync]);
 
   const dashboardSummary = useMemo(
     () => calculateDashboardSummary(state),
@@ -1062,20 +1295,13 @@ export const App: React.FC = () => {
             onAddFilament={handleAddFilament}
             onUpdateFilament={handleUpdateFilament}
             onRemoveFilament={handleRemoveFilament}
-            onUpdateGistConfig={(patch) => {
-              setGistConfig((prev) => {
-                const next = { ...prev, ...patch };
-                if (!next.token.trim()) setSyncStatus('disconnected');
-                else if (syncStatus === 'disconnected') setSyncStatus('idle');
-                return next;
-              });
-              setSyncError(null);
-            }}
+            onUpdateGistConfig={handleUpdateGistConfig}
             onGistPush={(force) => void handleGistPush(force)}
             onGistPull={() => void handleGistPull()}
             onGistFindExisting={() => void handleGistFindExisting()}
             onGistDisconnect={handleGistDisconnect}
             onGistResolveUseRemote={handleGistResolveUseRemote}
+            onGistResolveMerge={() => void handleGistResolveMerge()}
             onNotify={notify}
           />
         )}

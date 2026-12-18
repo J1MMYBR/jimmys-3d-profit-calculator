@@ -192,7 +192,6 @@ export interface AppState {
 export interface GistSyncConfig {
   token: string;
   gistId: string;
-  autoSync: boolean;
   lastSyncedAt?: string;
   lastRemoteUpdatedAt?: string;
   gistUrl?: string;
